@@ -1,5 +1,7 @@
 # PhishShield-Engine
 
+> **Version**: `3.1.0` | **Python**: `>=3.11` | **Alembic Head**: `c3f9a1b2d4e5` ([Version & Release Info](docs/VERSIONING.md))
+
 **PhishShield-Engine** is an AI-powered email security platform designed to detect spam, phishing attacks, malicious URLs, homograph spoofing, and identity impersonation using machine learning, zero-trust authentication, multi-layer forensic heuristics, and strict input sanitization.
 
 ---
@@ -53,6 +55,7 @@
 - [Security Flags Reference](docs/SECURITY_FLAGS.md) — Detailed breakdown of the 10 forensic security flags.
 - [CLI Reference](docs/CLI_REFERENCE.md) — Commands for `cli/manage.py` and `scripts/`.
 - [Gmail Integration Guide](docs/GMAIL_INTEGRATION.md) — Setup and OAuth2 configuration for Gmail inbox scanning.
+- [Versioning & Release Reference](docs/VERSIONING.md) — App/API version (`3.1.0`), Alembic revision history, dependency baseline, and release milestones.
 - [Contributing Guidelines](docs/CONTRIBUTING.md) — Coding standards, formatting (`black`), testing, and PR workflow.
 
 ---

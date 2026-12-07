@@ -1,5 +1,7 @@
 # PhishShield-Engine: API Documentation
 
+> **API Version**: `3.1.0` · See [Versioning & Release Reference](VERSIONING.md) for schema and release details.
+
 Welcome to the **PhishShield-Engine** API reference. This platform provides a suite of RESTful endpoints for email security, phishing intelligence, and model management.
 
 ---
