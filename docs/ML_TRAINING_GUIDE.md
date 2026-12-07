@@ -1,82 +1,71 @@
 # PhishShield ML Training Guide
 
-This guide covers the end-to-end machine learning lifecycle in PhishShield-Engine, from raw data ingestion to production model registration.
+This guide covers dataset ingestion, TF-IDF / character vectorization, model training, ensembles, SHAP explainability, and adaptive retraining in **PhishShield-Engine**.
 
 ---
 
 ## Architecture Overview
 
-The PhishShield ML stack is built for **high-throughput forensic classification** with fallback deep semantic understanding.
-
-* **Vectorization**: Uses TF-IDF with sublinear scaling, bigrams, and character n-grams (3-5) to detect obfuscated phishing content.
-* **Deep Learning**: Integration with HuggingFace Transformers (`bert-base-uncased`) via the `DeepLearningModel` class.
-* **Vector Search**: Semantic caching and threat matching via `VectorSearchDB` powered by ChromaDB and SentenceTransformers.
-* **Preprocessing**: Features high-speed vectorized cleaning (20-50x faster than traditional NLTK loops).
-* **Models**: Supports Naive Bayes, Linear SVC (calibrated), Logistic Regression, Random Forest, and Gradient Boosting (HistGB/LightGBM).
-* **Ensembles**: Advanced **Voting** and **Stacking** ensembles for maximum accuracy.
-* **Explainability (XAI)**: Native `shap.LinearExplainer` integration to visualize feature importance.
+- **Vectorization (`src/features/vectorizer.py`)**: `TfidfVectorizer` supporting sublinear TF scaling, word bigrams (`ngram_range=(1, 2)`), bag-of-words (`bow`), and character n-grams (`tfidf_char`, `analyzer="char"`, `ngram_range=(3, 5)`) for obfuscated phishing text and URLs.
+- **Deep Learning (`src/models/deep_learning.py`)**: Optional HuggingFace Transformer pipeline defaulting to `ealvaradob/bert-finetuned-phishing` (falls back gracefully to ML + heuristics if `transformers` is unavailable).
+- **Vector Search (`src/models/vector_search.py`)**: Optional ChromaDB + `SentenceTransformer` (`all-MiniLM-L6-v2`) semantic similarity search with `n_results` clamped safely to collection count.
+- **Preprocessing (`src/preprocessing/text_cleaner.py`)**: Vectorized pandas regex cleanup (`vectorized_clean`, `remove_stopwords_series`) and optional multiprocessing Porter stemming (`stem_series`).
+- **Models (`src/models/train_models.py`)**: Multinomial Naive Bayes, Logistic Regression, calibrated LinearSVC (`CalibratedClassifierCV` sigmoid calibration for probability output), Random Forest, HistGradientBoosting (with SVD dimensionality guard for wide matrices), and LightGBM (when installed).
+- **Ensembles (`src/models/ensemble.py`)**: Soft `VotingClassifier` and `StackingClassifier` (with `LogisticRegression` meta-estimator), persisted as `models/ensemble_model.pkl`.
+- **Explainability (`src/models/explainability.py`)**: Extracts token weights via `shap.LinearExplainer`, `shap.TreeExplainer`, `CalibratedClassifierCV`/ensemble unwrapping, and native `MultinomialNB` log-probability feature attribution.
 
 ---
 
-## Quick Start: Training your first model
-
-If you are setting up for the first time, use the `--generate` flag to create a synthetic dataset:
+## Quick Start: Training Baseline Models
 
 ```bash
-# Fastest start: Generate 5k samples and train individual models
-python scripts/train_pipeline.py --generate --n_samples 5000 --fast
+# Generate synthetic phishing/ham data and train all base models + voting ensemble
+python scripts/train_pipeline.py --generate --ensemble
 ```
 
-> **Note:** The `--fast` flag now uses `sample_size=50000` and skips ensemble training by default.
+For quick development iterations on larger corpora (`data/raw/emails.csv`):
+
+```bash
+python scripts/train_pipeline.py --fast
+```
+
+> `--fast` defaults `sample_size` to `50000` and disables ensemble training. Pass `--sample_size 0` to keep all rows regardless of `--fast`.
 
 ---
 
-## The Training Pipeline (`train_pipeline.py`)
-
-The primary entry point is `scripts/train_pipeline.py`.
+## Pipeline Flags (`scripts/train_pipeline.py`)
 
 ### 1. Data Loading & Sub-sampling
 
-When working with huge corpora (like the 500k+ Enron dataset), use `--sample_size` to prevent memory exhaustion and speed up iteration.
-
 ```bash
-# Train on a random 50,000 sample subset of the Enron corpus
-python scripts/train_pipeline.py --dataset_path "data/raw/vip/emails.csv" --sample_size 50000
+python scripts/train_pipeline.py --dataset_path "data/raw/emails.csv" --sample_size 50000
 ```
 
-### 2. Choosing a Vectorizer
+### 2. Vectorizer Selection
 
-* `tfidf` (Default): Word-level TF-IDF with bigrams. Great for general spam.
-* `bow`: Simple Bag-of-Words. Fast but less accurate.
-* `tfidf_char`: **Character-level n-grams (3-5)**. Extremely robust against "leet-speak" (`P@yP@l`) and URL obfuscation.
+- `tfidf` *(Default)*: Word TF-IDF with sublinear scaling and bigrams.
+- `bow`: Bag-of-Words baseline.
+- `tfidf_char`: Character n-grams (`3–5`) resilient against leet-speak and obfuscated URLs.
 
 ```bash
 python scripts/train_pipeline.py --vectorizer tfidf_char
 ```
 
-### 3. Ensembles & Stacking
-
-For production accuracy, use ensembles. 
-
-* **Voting** (`--ensemble_kind voting`): Fast, combines probabilities from all models.
-* **Stacking** (`--ensemble_kind stacking`): Slower, uses a Logistic Regression meta-learner to weigh model outputs.
+### 3. Ensembles (`voting` / `stacking`)
 
 ```bash
 python scripts/train_pipeline.py --ensemble --ensemble_kind stacking
 ```
 
-### 4. Hyperparameter Tuning
+`predict.py` maps UI/API model aliases `"ensemble"`, `"ensemble_voting"`, and `"ensemble_stacking"` cleanly to `models/ensemble_model.pkl` when dedicated files are absent.
 
-Triggers `RandomizedSearchCV` to find optimal model parameters.
+### 4. Hyperparameter Tuning & Feature/Vector Caching
 
 ```bash
-# Run 50 iterations of random search per model
-python scripts/train_pipeline.py --tune --tune_iters 50
+python scripts/train_pipeline.py --tune --tune_iters 50 --cache_features --index_vectors
 ```
 
 ### 5. Porter Stemming
-
-Enable stemming during preprocessing for enhanced semantic normalization (note: this increases training time).
 
 ```bash
 python scripts/train_pipeline.py --stem
@@ -84,23 +73,13 @@ python scripts/train_pipeline.py --stem
 
 ---
 
-## Evaluation & Metrics
+## Evaluation, Drift Baseline & Registration
 
-After training, results are saved to `models/metrics.json` and logged to `experiments/experiment_log.json`.
-
-* **Accuracy**: Overall percentage of correct predictions.
-* **Precision/Recall**: Crucial for phishing (we typically prioritize Recall to ensure no phishing reaches the inbox).
-* **F1-Score**: The harmonic mean, used to select the "Best Model" for production.
-
----
-
-## Best Practices for Production
-
-1.  **Use --fast for Dev**: Iterating on the full 500k dataset takes 10+ minutes. Use `--fast` (50k samples, no ensemble) for testing code changes.
-2.  **Character N-Grams**: Always include `tfidf_char` in your production ensemble to catch obfuscated text.
-3.  **Regular Retraining**: Use the built-in feedback loop. User-reported "False Negatives" are stored in `data/feedback.db` (SQLite) and mirrored to `data/feedback/feedback_data.csv`.
-4.  **Registration**: The pipeline automatically calls `src.models.registry.register_model()`. The `predict.py` script always loads the model marked as `best_model` in the registry.
-5.  **Dependency Stability**: Pin `numpy==1.26.4` in your environment to avoid model pickle incompatibility across numpy versions.
+After training completes:
+- `models/metrics.json` and `experiments/experiment_log.json` store per-model `accuracy`, `precision`, `recall`, `f1_score`, confusion matrices, and `best_model`.
+- `models/drift_baseline.json` persists training `spam_ratio`, preprocessed `avg_text_length`, and top vocabulary for `DriftMonitor`.
+- `src.models.registry.register_model()` versions new artifacts in `models/registry/registry.json` and archives previous active versions automatically.
+- User feedback submitted via `/feedback` is saved to the `Feedback` SQLAlchemy table (`DATABASE_URL` / `data/phishshield.db`) and mirrored to `data/feedback/feedback_data.csv` for watermarked incremental retraining via `AdaptiveLearner`.
 
 ---
 
@@ -108,11 +87,12 @@ After training, results are saved to `models/metrics.json` and logged to `experi
 
 | Issue | Solution |
 | :--- | :--- |
-| **"Unable to allocate X GiB"** | Use `--sample_size` or reduce `max_features` in `src/features/vectorizer.py`. |
-| **"Missing required column: 'text'"** | The data loader now has auto-mapping, but ensure your CSV has a column like `message`, `content`, or `text`. |
-| **"Only 1 unique class found"** | Your dataset is likely all 'ham'. Individual models like SVM will skip training. Ensure you have 'spam' labels. |
+| **Out of memory on large datasets** | Pass `--sample_size 50000` or `--fast`. |
+| **Missing `'text'` column in custom CSV** | `src/utils/data_loader.py` auto-maps common column names (`message`, `content`, `body`, `v2`), excluding label columns. |
+| **Stratified split error on tiny/imbalanced samples** | `split_data()` automatically falls back to unstratified splitting when any class has fewer than 2 samples. |
+| **503 Models not trained** | Run `python scripts/train_pipeline.py --generate --ensemble` so `models/vectorizer.pkl` and `.pkl` models exist. |
 
 ---
 
-**Maintainer**: VIPHACKER100 (Aryan Ahirwar)
-**Last Updated**: 2026-06-23
+**Maintainer**: VIPHACKER100 (Aryan Ahirwar)  
+**Last Updated**: 2026-12-08

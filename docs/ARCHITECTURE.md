@@ -118,14 +118,7 @@ Manages and isolates internal tokens:
 
 ### 4. Database & Migrations (`src/core/database.py` + `alembic/`)
 
-- **Storage & Migrations**: A unified **SQLAlchemy** layer manages all database interactions via `src.core.database`. Schema updates are version-controlled using **Alembic**.
-- **Security columns** added to the `users` table (migration `8eb220da558a8768`):
-  - `email` — for password reset delivery
-  - `is_email_verified` — feature flag for future enforcement
-  - `failed_login_attempts` — incremented on bad login, reset on success
-  - `locked_until` — lockout expiry timestamp (UTC)
-  - `password_reset_token_hash` — SHA-256 hash (raw token never stored)
-  - `password_reset_expires` — reset token expiry
+- **Storage & Migrations**: A unified **SQLAlchemy** layer manages `users`, `usage_logs`, `feedback`, and `revoked_tokens` via `src.core.database`. Schema revisions use **Alembic** with `render_as_batch=True` (`alembic/env.py`) and `op.batch_alter_table()` for SQLite compatibility (`8eb220da558a8768`, `106b6d4a8622aaa7`, `c3f9a1b2d4e5`).
 
 ### 5. Input Validation, Sanitization & Anti-Bot Layer (`src/utils/sanitizer.py` + `src/api/schemas.py` + `src/api/app.py`)
 
@@ -162,4 +155,4 @@ Risk thresholds, model tuning parameters, security flag weights, and compliance 
 
 ---
 
-**Last Updated**: 2026-09-02
+**Last Updated**: 2026-12-08

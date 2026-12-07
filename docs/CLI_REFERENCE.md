@@ -101,4 +101,4 @@ While `manage.py` handles primary runtime tasks, the `scripts/` directory operat
 - `python scripts/backup.py`: Creates a timestamped snapshot of models, threat DBs, and configs.
 
 ---
-**Last Updated**: 2026-09-02
+**Last Updated**: 2026-12-08

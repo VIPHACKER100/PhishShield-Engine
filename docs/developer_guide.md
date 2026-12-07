@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document provides exhaustive documentation on the architecture, command-line interfaces, security subsystems, and maintenance procedures for the **PhishShield-Engine** platform.
+This document details local setup, command-line workflows, authentication and anti-bot subsystems, forensic scanning, Docker orchestration, and testing for **PhishShield-Engine**.
 
 ---
 
@@ -16,7 +16,7 @@ python -m venv venv
 venv\Scripts\activate        # Windows
 # source venv/bin/activate   # macOS/Linux
 
-# Install All Dependencies
+# Install Dependencies
 pip install -r requirements.txt
 
 # Run Database Migrations
@@ -44,26 +44,27 @@ ENV=prod
 
 ### 3. Model Initialization
 
-You must initialize your models before the first run. For a full deep-dive into the training lifecycle, see the [ML Training Guide](ML_TRAINING_GUIDE.md).
+Train baseline models before first run (see [ML Training Guide](ML_TRAINING_GUIDE.md)):
 
 ```bash
-# Recommendation: Quick-start on 50,000 samples (fast mode)
-python scripts/train_pipeline.py --generate --fast
+# Quick-start on synthetic dataset with voting ensemble
+python scripts/train_pipeline.py --generate --ensemble
 ```
 
 ---
 
 ## Command Reference
 
-### I. The Management CLI (`manage.py`)
-
-Used for day-to-day operations and threat intelligence management.
+### I. The Management CLI (`cli/manage.py`)
 
 | Command | Arguments | Description |
 | :--- | :--- | :--- |
-| `serve` | `--port <val>` | Launches the cinematic security dashboard. |
-| `block` | `<domain> [--reason <str>]` | Manually injects a domain into the threat intelligence blocklist. |
-| `metrics` | (None) | Aggregates local threat DB statistics and model health. |
+| `serve` | `--host <str> --port <int> --reload` | Launches the FastAPI web UI (`/`, `/dashboard`) and API server. |
+| `block` | `<domain> [--reason <str>]` | Validates and adds a domain to the local threat intelligence SQLite DB. |
+| `metrics` | *(None)* | Displays model metrics, threat DB counts, and feedback volume. |
+| `retention` | *(None)* | Enforces data retention across `Feedback`, `UsageLog`, `RevokedToken`, and feedback CSV. |
+| `retrain` | `[--threshold <int>]` | Checks watermarked feedback count via `AdaptiveLearner` and retrains if met. |
+| `stream` | `[--max-messages <int>]` | Runs the Kafka `EmailStreamConsumer` loop. |
 
 **Example Usage:**
 
@@ -71,143 +72,104 @@ Used for day-to-day operations and threat intelligence management.
 python cli/manage.py block evil-hacker.com --reason "Active credential harvesting detected"
 ```
 
-### II. The Training Pipeline (`train_pipeline.py`)
-
-Handles the entire ML lifecycle from raw data to registered production models.
+### II. The Training Pipeline (`scripts/train_pipeline.py`)
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--dataset_path` | `data/raw/emails.csv` | Path to the training dataset. |
 | `--vectorizer` | `tfidf` | Algorithm: `tfidf`, `bow`, or `tfidf_char`. |
-| `--sample_size` | (None) | Sub-sample N rows (prevents OOM on large datasets). |
-| `--fast` | (False) | Shortcut: 50k samples + Skip Ensemble. |
-| `--tune` | (False) | Triggers RandomizedSearchCV tuning. |
-| `--ensemble` | (False) | Trains model ensembles (`voting` or `stacking`). |
-| `--ensemble_kind` | `voting` | Choose `voting` (fast) or `stacking` (accurate). |
-| `--generate` | (False) | Generates synthetic phishing samples. |
+| `--sample_size` | `None` (`0` disables limit) | Sub-sample N rows (`0` keeps all rows even with `--fast`). |
+| `--fast` | `False` | Sets default `sample_size=50000` (unless overridden) and skips ensemble. |
+| `--tune` | `False` | Triggers `RandomizedSearchCV` hyperparameter tuning. |
+| `--ensemble` | `False` | Trains `voting` or `stacking` ensemble (`ensemble_model.pkl`). |
+| `--ensemble_kind` | `voting` | Choose `voting` (fast) or `stacking` (meta-learner). |
+| `--generate` | `False` | Generates synthetic phishing/ham samples into `data/raw/emails.csv`. |
+| `--cache_features` | `False` | Persists `Tfidf` features via `FeatureStore`. |
+| `--index_vectors` | `False` | Indexes sample vectors into `VectorSearchDB` (ChromaDB). |
 
 ### III. Operational Scripts
 
-* **`python scripts/retrain_scheduler.py`**: Background daemon that monitors `data/feedback.db`. Triggers retraining once new feedback exceeds the threshold.
-* **`python scripts/chaos_monkey.py`**: Injects faults (ML model corruption, load spikes) to verify graceful degradation.
-* **`python scripts/backup.py backup`**: Creates a timestamped snapshot of models, threat DBs, and configs.
+* **`python scripts/retrain_scheduler.py`**: Background daemon monitoring the `Feedback` SQLAlchemy table (`DATABASE_URL` / `data/phishshield.db`) via `AdaptiveLearner` and triggering incremental retraining without server downtime.
+* **`python scripts/chaos_monkey.py`**: Runs adversarial Unicode, obfuscation, and resilience checks against `predict_email()` and `/predict`.
+* **`python scripts/backup.py`** & **`python scripts/restore_backup.py`**: Snapshots and restores `models/`, `data/threat_intel.db`, `config/`, and `experiments/`.
+* **`python scripts/benchmark.py`**: Async load generator hitting `POST /predict/batch` (reads `PHISHSHIELD_API_KEY` from env).
 
 ---
 
 ## Authentication & Security Subsystems
 
-### 1. Authentication Architecture (`src/api/auth.py`)
+### 1. Authentication Architecture (`src/api/auth.py` & `src/api/routers/auth.py`)
 
-- **Password Hashing**: Utilizes `bcrypt` with salt generation (`gensalt()`). Enforces password complexity:
-  - Minimum 8 characters
-  - At least 1 numeric digit
-  - At least 1 special character (`!@#$%^&*...`)
-- **Session & JWT Management**: Issues short-lived JWTs (default 1 hour expiry) with `sub`, `iat`, `exp`, and `jti` claims. Secrets are managed via `SecretsVault` with environment-variable precedence.
-- **Brute-Force Lockout**: Tracks `failed_login_attempts` per user. Reaching 5 failures locks the account for 15 minutes (`locked_until`).
-- **Timing Attack Mitigation**: Employs constant-time string comparison (`hmac.compare_digest`) for API key verification (`pse_` prefix) and executes dummy password hashes for non-existent users.
-- **Password Reset Flow**: `request_password_reset` issues a single-use token (`secrets.token_urlsafe(32)`). Only SHA-256 digests (`password_reset_token_hash`) and expirations (`password_reset_expires`) are stored in the database.
-- **Insecure Direct Object Reference (IDOR) Defense**: All user resource queries (`GET /auth/me`, `GET /auth/logs`, `GET /auth/logs/{log_id}`, `GET /auth/feedback/{feedback_id}`, `DELETE /auth/feedback/{feedback_id}`) filter strictly by `resource.user_id == current_user.id`. Accessing unowned resources returns `404 Not Found` without disclosing resource existence.
+- **Password Hashing**: Uses `bcrypt.gensalt()`. Requires 8+ characters, 1+ numeric digit, and 1+ special character (128-char max).
+- **Session & JWT Revocation**: Short-lived `HS256` JWTs (default 1 hour) carrying `sub`, `role`, `iat`, `exp`, and `jti`. Explicit logout (`POST /auth/logout`, Bearer JWT required) persists `jti` into `revoked_tokens`.
+- **Hashed API Keys**: Registered and rotated `pse_` keys are stored as SHA-256 hashes (`api_key_hash`) plus masked display prefix (`api_key_prefix`) and verified with `hmac.compare_digest()`.
+- **Brute-Force Lockout**: Atomic SQL increments on `failed_login_attempts`; 5 failures lock the account for 15 minutes (`locked_until`). Expired lockouts reset failure counts automatically.
+- **Password Reset & Email Verification**: `secrets.token_urlsafe(32)` tokens stored hashed (`SHA-256`), delivered asynchronously via `BackgroundTasks` + `src/utils/mailer.py` when `SMTP_HOST` is configured. Set `REQUIRE_EMAIL_VERIFICATION=true` to gate login on verified emails.
+- **IDOR & RBAC Enforcement**: Resource routes filter by `resource.user_id == current_user.id` returning `404` on unowned IDs; `POST /auth/admin/retention` requires `role == "admin"` (`403` otherwise).
 
 ### 2. Rate Limiting (`SlowAPI`)
 
 **Auth Endpoints (per IP):**
-- `/auth/login`: 5 requests/min
-- `/auth/register`: 3 requests/min
-- `/auth/password-reset-request`: 3 requests/min
-- `/auth/password-reset`: 5 requests/min
+- `POST /auth/login`: 10 requests/min
+- `POST /auth/register`: 3 requests/min
+- `POST /auth/password-reset-request`: 3 requests/min
+- `POST /auth/password-reset`: 5 requests/min
+- `POST /auth/verify-email-request`: 3 requests/min
+- `POST /auth/verify-email`: 5 requests/min
 
 **Prediction & AI Endpoints (per IP):**
 - `POST /predict`: 15 requests/min
 - `POST /analyze-security`: 15 requests/min
-- `POST /predict/batch`: 5 requests/min
+- `POST /predict/batch`: 5 requests/min *(requires authentication via Bearer JWT or `X-API-Key`)*
 - `POST /export-report`: 10 requests/min
 - `POST /feedback`: 10 requests/min
 
-**Global default**: 60 requests/min per IP
-
-All rate limit violations are logged as `RATE_LIMIT_EXCEEDED` events to `logs/security_audit.log`.
+**Global default**: 60 requests/min per IP (shared `limiter` in `src/api/limiter.py`, optional Redis backend via `USE_REDIS_RATELIMIT=true`).
 
 ### 3. Database Schema & Migrations (`src/core/database.py`, `alembic/`)
 
-The `users` table includes security governance fields:
-- `username`, `password_hash`, `api_key`
-- `email` (optional, unique)
-- `is_email_verified` (boolean flag)
-- `failed_login_attempts` (integer counter)
-- `locked_until` (datetime)
-- `password_reset_token_hash` (string)
-- `password_reset_expires` (datetime)
-
-Schema revisions are maintained via Alembic (`alembic/versions/8eb220da558a8768_add_auth_security_fields.py`).
+Key tables: `users`, `usage_logs`, `feedback`, and `revoked_tokens`. Managed through Alembic revisions:
+- `8eb220da558a8768_add_auth_security_fields.py`
+- `106b6d4a8622aaa7_add_user_id_to_feedback.py`
+- `c3f9a1b2d4e5_auth_hardening_and_revocations.py`
 
 ### 4. Abuse Protection & Anti-Bot Middleware (`src/api/app.py`)
 
-PhishShield enforces three bot-detection layers via `anti_bot_middleware` applied before every API handler:
+Applied before request handlers:
+- **Honeypot Header Trap**: Blocks requests with `X-Honeypot-Trap` or `X-Bot-Check` headers (`403`).
+- **User-Agent Enforcement**: Blocks API requests with an empty `User-Agent` (`403`).
+- **Scanner Blacklist**: Blocks 14 scanner/bot signatures (`sqlmap`, `nikto`, `nmap`, `masscan`, `gocurl`, `bytespider`, `zgrab`, `libwww-perl`, `python-urllib`, `dirbuster`, `w3af`, `acunetix`, `nessus`, `openvas`).
+- **Outermost CORS**: `CORSMiddleware` wraps all inner middlewares so `403`/`429`/`OPTIONS` responses retain CORS headers (`CORS_ORIGINS`).
 
-- **Honeypot Header Trap**: Requests containing `X-Honeypot-Trap` or `X-Bot-Check` headers are blocked (HTTP 403). Legitimate clients never send these headers.
-- **User-Agent Enforcement**: All API paths require a non-empty `User-Agent` header. Missing headers indicate scripted or raw socket clients (HTTP 403).
-- **Scanner Blacklist**: Requests from known exploit and scraping tools (`sqlmap`, `nikto`, `nmap`, `masscan`, `bytespider`, `zgrab`, `libwww-perl`, `python-urllib`, `dirbuster`, `w3af`, `acunetix`, `nessus`, `openvas`) are blocked (HTTP 403).
-- **Honeypot Payload Fields**: `PredictRequest` and `RegisterRequest` include a hidden `bot_trap` field. Any non-empty value triggers Pydantic validation failure (HTTP 422).
-- **Batch Size Cap**: `POST /predict/batch` rejects arrays exceeding **50 emails** to prevent bulk data harvesting.
+### 5. Forensic Intelligence & Governance (`src/security/`, `config/config.yaml`)
 
-All blocked events are logged to `logs/security_audit.log` with event types `BOT_ATTACK_BLOCKED`, `BOT_BLOCKED_EMPTY_UA`, and `BOT_HONEYPOT_TRIGGERED`.
-
-### 4. Forensic Intelligence Layer
-
-The `calculate_security_risk` function (in `src/security/risk_scoring.py`) executes 10 independent forensic scans:
-
-* **Obfuscation Scan**: Detects zero-width icons/markers via `src/security/obfuscation_detector.py`.
-* **Homograph Scan**: Identifies "lookalike" Unicode domains (punycode detection).
-* **Mixed-Script Detection**: Identifying "lookalike" characters from Latin, Greek, and Cyrillic scripts.
-* **Brand Protection**: Fuzzy-matches against 15+ high-value target brands.
-* **Header Forensics**: SPF/DKIM/DMARC validation and `Return-Path` analysis.
-* **Domain Intel**: Local SQLite lookup of known malicious domains.
-* **IP-Based URLs**: Detecting raw IP addresses in message links.
-* **Suspicious URLs**: Heuristic analysis of URL entropy and path patterns.
-* **Behavioral Threat**: Statistical mapping of text-based threat indicators.
-* **Cyrillic URL Spoofing**: Detects Cyrillic characters embedded in URLs (weight: 50).
-
-### 5. Governance-as-Code (`config/config.yaml`)
-
-Control the engine's behavior without modifying code:
-
-* **Weights**: Adjust the risk contribution of each forensic flag (including `cyrillic_url: 50`).
-* **Thresholds**: Define "High Risk" and "Suspicious" cutoffs.
-* **Compliance**: Define auto-retention days (Default: 30 days).
+`calculate_security_risk` combines 10 heuristic modules (`homograph`, `mixed_script`, `brand_spoof`, `behavioral_threat`, `ip_url`, `suspicious_url`, `domain_risk`, `header_spoof`, `cyrillic_url`, and `obfuscation`) weighted via `config/config.yaml` (`high_risk: 75`, `suspicious: 30`, `retention_days: 30`).
 
 ---
 
-## Production Orchestration (Docker)
+## Docker Orchestration
 
-The platform is designed to run as a multi-service architecture using **Docker Compose**:
+`docker-compose.yml` provisions `api`, `worker` (ARQ), `redis`, `postgres`, `prometheus`, and `grafana` with loopback (`127.0.0.1`) port bindings and persistent `./models`, `./data`, and `./logs` mounts:
 
 ```bash
-# Launch API, Threat DB, and Retraining Scheduler (with model training)
 docker-compose up --build -d
-
-# Or build without training (use pre-trained models from models/ directory)
-docker build --target base -t phishshield-base .
-docker-compose up -d
 ```
 
-* **Service API**: Exposes the port `8000`.
-* **Service Scheduler**: Runs the automated retraining watcher.
-* **Persistence**: Volumes are mapped for `data/` and `logs/` to prevent loss during restarts.
-* **Training Control**: Set `TRAIN_MODELS=false` build arg to skip training during image build (use pre-trained models).
+Set `TRAIN_MODELS=false` at build time if mounting pre-trained artifacts in `models/`.
 
 ---
 
 ## Testing & Quality Assurance
 
-* **Input Validation & Sanitization Tests**: `python -m pytest tests/test_input_validation.py -v` (29 tests)
-* **Auth & Security Unit Tests**: `python -m pytest tests/test_auth_unit.py -v` (21 tests)
-* **Abuse & Bot Protection Tests**: `python -m pytest tests/test_abuse_protection.py -v` (29 tests)
-* **Secrets Audit Tests**: `python -m pytest tests/test_secrets_audit.py -v` (16 tests)
-* **Full Security Test Suite**: `python -m pytest tests/test_input_validation.py tests/test_secrets_audit.py tests/test_auth_unit.py tests/test_abuse_protection.py -v` (**95 / 95 tests passing**)
-* **Integration Tests**: `python scripts/chaos_monkey.py` (Simulates failure scenarios)
-* **Compliance Audit**: View `logs/compliance.log` to audit data retention and forensic overrides.
-* **Security Audit Log**: View `logs/security_audit.log` for authentication events, rate limit violations, bot blocking, and client error anomalies.
-* **Warning Suppression**: Tests use `tests/conftest.py` to suppress httpx deprecation and LGBM feature name warnings.
+```bash
+# Formatting & syntax
+python -m black --check src/ tests/ setup.py cli/manage.py
+
+# Full automated test suite (174 tests)
+python -m pytest -v --tb=short
+```
+
+Key test files: `test_api.py`, `test_auth_unit.py`, `test_auth_hardening.py`, `test_idor_security.py`, `test_input_validation.py`, `test_abuse_protection.py`, `test_secrets_audit.py`, `test_security_features.py`, `test_preprocessing.py`, `test_vectorizer.py`, `test_model.py`, `test_new_modules.py`, `test_remaining_modules.py`, `test_bugfixes_regression.py`, and `test_audit_fixes.py`.
 
 ---
 
@@ -215,4 +177,4 @@ docker-compose up -d
 
 **VIPHACKER100 (Aryan Ahirwar)**  
 *Cybersecurity Researcher | AI Security Lead*  
-*Last Updated: 2026-09-02*
+*Last Updated: 2026-12-08*

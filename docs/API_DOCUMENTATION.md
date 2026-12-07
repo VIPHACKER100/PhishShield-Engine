@@ -99,7 +99,7 @@ Users must register and login to receive a **JSON Web Token (JWT)**, which must 
 }
 ```
 
-> ⚠️ `_dev_token` is automatically omitted when `ENV=prod`, and tokens are delivered via SMTP when `SMTP_HOST` is configured.
+> `_dev_token` is automatically omitted when `ENV` is `prod`, `production`, or `staging`, and tokens are dispatched asynchronously via SMTP (`BackgroundTasks`) when `SMTP_HOST` is configured.
 
 Token properties:
 - Generated with `secrets.token_urlsafe(32)` (256-bit entropy)
@@ -227,7 +227,7 @@ Every request to API paths (`/predict`, `/auth/*`, `/analyze-security`, `/export
 
 1. **Honeypot Header Check** — Requests containing `X-Honeypot-Trap` or `X-Bot-Check` headers are immediately rejected (HTTP 403). Bots that blindly populate all available headers trigger this trap.
 2. **User-Agent Enforcement** — Requests with an empty or missing `User-Agent` header are rejected (HTTP 403).
-3. **Scanner Blacklist** — Requests from known malicious tools are blocked (HTTP 403): `sqlmap`, `nikto`, `nmap`, `masscan`, `bytespider`, `zgrab`, `libwww-perl`, `python-urllib`, `dirbuster`, `w3af`, `acunetix`, `nessus`, `openvas`.
+3. **Scanner Blacklist** — Requests from 14 known exploit and scraper tools are blocked (HTTP 403): `sqlmap`, `nikto`, `nmap`, `masscan`, `gocurl`, `bytespider`, `zgrab`, `libwww-perl`, `python-urllib`, `dirbuster`, `w3af`, `acunetix`, `nessus`, `openvas`.
 
 All blocked requests log a `BOT_ATTACK_BLOCKED`, `SCRAPER_BLOCKED`, or `BOT_HONEYPOT_TRIGGERED` event to `logs/security_audit.log`.
 
@@ -350,14 +350,14 @@ Full forensic breakdown of an email's threat indicators.
 
 | HTTP Code | Meaning |
 |-----------|---------|
-| `400` | Invalid or expired password reset token |
-| `401` | Invalid credentials, locked account, or expired/invalid token |
-| `403` | Bot detected — empty User-Agent, blacklisted scanner, or honeypot header triggered |
+| `400` | Invalid/expired reset or verification token, unsupported model alias, or `/auth/logout` without Bearer JWT |
+| `401` | Invalid credentials, locked account, or revoked/invalid token |
+| `403` | Bot detected (empty User-Agent, blacklisted scanner, honeypot header) or missing admin role on `/auth/admin/retention` |
 | `409` | Username or email already exists |
-| `422` | Validation error (password policy, field length, `bot_trap` populated, etc.) |
+| `422` | Validation error (password policy, empty after sanitization, field length, `bot_trap` populated, etc.) |
 | `429` | Rate limit exceeded — slow down requests |
 | `503` | Models not yet trained / service not ready |
 
 ---
 
-**Last Updated**: 2026-09-02
+**Last Updated**: 2026-12-08

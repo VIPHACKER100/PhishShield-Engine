@@ -83,4 +83,4 @@ This document explains each of the 10 primary security flags the engine looks fo
 The aggregate output of these 10 flags is weighted. For example, `brand_spoof` combined with `ip_url` instantly forces a `High Risk (Score: 85+)` rating, ensuring even if the ML model is unsure due to adversarial text tricks, the forensic scanning accurately catches the attack.
 
 ---
-**Last Updated**: 2026-06-23
+**Last Updated**: 2026-12-08

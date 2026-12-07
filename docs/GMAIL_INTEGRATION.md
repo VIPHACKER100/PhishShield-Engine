@@ -1,73 +1,57 @@
 # Gmail Integration Guide
 
-PhishShield-Engine comes with native support for scanning your Gmail inbox using the official Google API. This enables the engine to automatically classify incoming emails, log security risk scores, and flag threats right from your live mailbox!
+PhishShield-Engine includes native integration for scanning a Gmail inbox using the official Google Gmail API, classifying message text and raw email headers, triggering security alerts, and relabeling detected threats.
 
 ## Setup Instructions
 
 ### 1. Create a Google Cloud Project
 
-To access the Gmail API, you need to set up OAuth 2.0 Credentials via the Google Cloud Console.
-
-1. Go to the [Google Cloud Console](https://console.cloud.google.com/).
-2. Click **Select a project** > **New Project** and name it something like `PhishShield-Gmail-Scanner`.
-3. In the left-hand navigation menu, click **APIs & Services** > **Library**.
-4. Search for the **Gmail API** and click **Enable**.
+1. Open the [Google Cloud Console](https://console.cloud.google.com/).
+2. Click **Select a project** > **New Project** and create a project (e.g., `PhishShield-Gmail-Scanner`).
+3. Navigate to **APIs & Services** > **Library**, search for **Gmail API**, and click **Enable**.
 
 ### 2. Configure the OAuth Consent Screen
 
 1. Go to **APIs & Services** > **OAuth consent screen**.
-2. Select **External** (if you don't have a Google Workspace account) and click `Create`.
-3. Fill in the required fields (App name, User support email, Developer contact).
-4. For **Scopes**, click `Add or Remove Scopes` and add the specific Gmail scope: `https://www.googleapis.com/auth/gmail.modify`
-5. Under **Test users**, add the email address of the inbox you want to monitor. Click `Save and Continue`.
+2. Choose **External** (unless running under a Google Workspace org) and click **Create**.
+3. Fill in application name, support email, and developer contact.
+4. Add the Gmail scope `https://www.googleapis.com/auth/gmail.modify`.
+5. Add your inbox email under **Test users**, then save.
 
-### 3. Generate Credentials
+### 3. Generate Desktop OAuth Credentials
 
-1. Go to **APIs & Services** > **Credentials**.
-2. Click **Create Credentials** > **OAuth client ID**.
-3. Choose **Desktop app** as the Application type and give it a name like `PhishShield Local Client`.
-4. Click `Create`.
-5. A modal will pop up with your credentials. Click **Download JSON** to download the credentials file.
+1. Go to **APIs & Services** > **Credentials** > **Create Credentials** > **OAuth client ID**.
+2. Select **Desktop app**, create the client, and download the JSON file.
 
-### 4. Configure PhishShield-Engine
+### 4. Place Credentials in `config/`
 
-1. Rename the downloaded JSON file to `credentials.json`.
-2. Move the file into your local path so it lives at: `config/credentials.json`.
-3. The directory tree should look like this:
+Rename the downloaded file to `credentials.json` and move it to `config/credentials.json`:
 
 ```text
 PhishShield-Engine/
 ├── config/
 │   ├── config.yaml
-│   └── credentials.json    <-- Place your downloaded file here
+│   └── credentials.json
 ```
 
-### 5. Authenticate your Inbox (First Run)
+Optional dependencies (`google-api-python-client`, `google-auth-oauthlib`, `google-auth-httplib2`) are required when running against the live Gmail API; if omitted, importing `src/integrations/gmail_client.py` safely falls back to a local mock/no-op mode.
 
-To trigger the Google OAuth login flow and generate an access token for PhishShield-Engine, run the integration script manually:
+### 5. Authenticate Your Inbox (First Run)
 
 ```bash
 python -m src.integrations.gmail_client
 ```
 
-- A browser tab will open prompting you to log into your Google Account.
-- You might see a warning saying `Google hasn't verified this app`. Because this is your own private app, click **Advanced** -> **Go to PhishShield Local Client (unsafe)**.
-- Accept the permissions requested (read and modify your email).
-- Once completed, the window will say the authentication flow has completed. You can close the browser.
-
-A `token.json` file will automatically be created in the main directory. This saves your access/refresh tokens.
+Complete the OAuth flow in your browser; `token.json` will be stored locally in the working directory for subsequent refreshable runs.
 
 ### 6. Automated Threat Handling
 
-Anytime the Gmail client is triggered via `scan_inbox()`, it will automatically download your recent emails using the `token.json` session.
-
-By default, any email flagged with a prediction of `spam` or a `security_risk_score > 70` is logged as a threat in PhishShield.
-
-You can wire this `scan_inbox()` call to a cronjob, an internal task scheduler, or execute it manually using the CLI.
-
-> **Note**: If you want to configure auto-deletion or auto-labelling natively inside the Gmail client, edit the `_mark_as_threat(msg_id)` method inside `src/integrations/gmail_client.py`!
+`GmailScanner.scan_inbox(max_results=10)` inspects recent `INBOX` messages by:
+- Extracting non-attachment `text/plain` bodies (falling back to `text/html` cleanly) and decoding base64url payloads safely.
+- Extracting raw SMTP headers (`From`, `Return-Path`, `Received`, `Authentication-Results`, etc.) and passing both body and headers to `predict_email(body, raw_headers=raw_headers)`.
+- Flagging any message where `res["prediction"] == "spam"` or `res.get("security_risk_score", 0) >= 75`, firing `trigger_security_alert("Gmail Threat Detection", res)`, and calling `_mark_as_threat(msg_id)` (adds `SPAM`, removes `INBOX`).
 
 ---
 
-**Maintainer**: VIPHACKER100 (Aryan Ahirwar)
-**Last Updated**: 2026-06-23
+**Maintainer**: VIPHACKER100 (Aryan Ahirwar)  
+**Last Updated**: 2026-12-08

@@ -1,22 +1,6 @@
 # PhishShield-Engine
 
-**PhishShield-Engine** is an AI-powered email security platform designed to detect spam, phishing attacks, malicious URLs, homograph spoofing, and identity impersonation using advanced machine learning, zero-trust authentication, multi-layer forensic intelligence, and strict input sanitization.
-
----
-
-## GitHub Repository
-
-```text
-PhishShield-Engine
-```
-
----
-
-## Short Description
-
-AI-powered email security engine that identifies spam, phishing, and identity spoofing using ensemble machine learning and advanced cybersecurity heuristics.
-
-> **“Smart AI defense for your inbox.”**
+**PhishShield-Engine** is an AI-powered email security platform designed to detect spam, phishing attacks, malicious URLs, homograph spoofing, and identity impersonation using machine learning, zero-trust authentication, multi-layer forensic heuristics, and strict input sanitization.
 
 ---
 
@@ -24,57 +8,52 @@ AI-powered email security engine that identifies spam, phishing, and identity sp
 
 ### Core Security Intelligence
 
-- **Phishing Detection**: Specialized logic for identifying social engineering and credential theft attempts.
-- **Obfuscation Defense**: Advanced detection of zero-width characters and hidden markers used to bypass traditional filters.
-- **Homograph Attack Protection**: Identifies IDN (Internationalized Domain Name) attacks, Cyrillic alphabet URL spoofing, and Unicode-based visual spoofing.
-- **Fuzzy Brand Protection**: Detects impersonation of 15+ major global brands (PayPal, Amazon, Google, etc.).
-- **Header Forensics**: Deep validation of SPF/DKIM/DMARC and detection of sender-domain mismatches.
+- **Phishing & Behavioral Detection**: Identifies credential theft, urgency triggers, reward bait, and BEC fraud patterns ([src/security/text_behavior.py](src/security/text_behavior.py)).
+- **Obfuscation Defense**: Detects zero-width Unicode markers and character-repetition evasion tricks ([src/security/obfuscation_detector.py](src/security/obfuscation_detector.py)).
+- **Homograph & Mixed-Script Protection**: Identifies IDN lookalike domains, punycode (`xn--`) spoofing, Cyrillic hostnames, and intra-token mixed scripts ([src/security/homograph_detector.py](src/security/homograph_detector.py), [src/security/script_detector.py](src/security/script_detector.py)).
+- **Brand Spoof Protection**: Protects major brands (`paypal`, `google`, `microsoft`, `amazon`, `apple`, `netflix`, `binance`, `metamask`) via Levenshtein similarity, subdomain abuse checks, and suspicious TLD scoring ([src/security/brand_spoof_detector.py](src/security/brand_spoof_detector.py)).
+- **Header & Threat Graph Forensics**: Validates SPF/DKIM/DMARC `Authentication-Results`, sender vs `Return-Path`/`Reply-To` mismatches, private-IP mail relays, and infrastructure clusters ([src/security/header_analyzer.py](src/security/header_analyzer.py), [src/security/domain_graph.py](src/security/domain_graph.py)).
 
 ### Hardened Authentication, Zero-Trust & Input Sanitization
 
-- **Input Validation & Sanitization (`src/utils/sanitizer.py`)**: Automatic null-byte stripping, ASCII control-character removal, HTML tag escaping (`html.escape`), and strict regex constraints on usernames (`^[a-zA-Z0-9_-]{3,50}$`), domains, and tokens to neutralize Stored/Reflected XSS and SQL injection attempts.
-- **Bcrypt DoS Defense**: 128-character cap on all password fields to prevent CPU denial-of-service vector attacks.
-- **Secure Password Hashing**: Passwords hashed with `bcrypt` work-factor salting. Enforces 8+ characters with numeric digit and special symbol requirements.
-- **Short-Lived JWT Sessions**: Signed via `PyJWT` with 1-hour expiration, including unique `jti` and `iat` claims.
-- **Brute-Force & Lockout Protection**: Automatic account lockout after 5 consecutive failed attempts (`LOGIN_LOCKOUT_MINUTES=15`).
-- **Timing Attack & Enumeration Defenses**: Constant-time `hmac.compare_digest` for `pse_` API keys and dummy `bcrypt` operations for non-existent users.
-- **Abuse & Bot Protection**: Per-endpoint rate limiting via `SlowAPI`, empty `User-Agent` blocking, 14-tool scanner blacklist (`sqlmap`, `nikto`), and honeypot header/payload traps.
-- **Secure Password Reset**: One-time reset tokens (`secrets.token_urlsafe(32)`) expiring in 1 hour; only SHA-256 digests are stored in DB.
-- **Production Secrets Vault**: Env-first secret management (`src/utils/secrets.py`) with mandatory production startup guards preventing weak/default `JWT_SECRET` keys.
+- **Input Validation & Sanitization (`src/utils/sanitizer.py`)**: Null-byte stripping, ASCII control-character removal, HTML tag escaping (`html.escape`), and regex constraints on usernames (`^[a-zA-Z0-9_-]{3,50}$`), domains (with punycode support), tokens, and model allowlists.
+- **Bcrypt DoS Defense**: 128-character cap on all password fields to prevent CPU denial-of-service.
+- **Secure Password Hashing**: `bcrypt` work-factor salting enforcing 8+ characters with digit and special-character requirements.
+- **Short-Lived JWTs & Token Revocation**: Signed via `PyJWT` (`HS256`, 1-hour expiration, `sub`, `role`, `iat`, `exp`, `jti`), with explicit server-side revocation via `POST /auth/logout` (`revoked_tokens` table).
+- **Hashed API Keys & Rotation**: `pse_` API keys stored as SHA-256 digests (`api_key_hash` + `api_key_prefix`), compared in constant time via `hmac.compare_digest()`, and rotatable via `POST /auth/api-key/rotate`.
+- **RBAC, Verification & Mailer**: Role-based access control (`require_admin` on `POST /auth/admin/retention`), optional email verification (`REQUIRE_EMAIL_VERIFICATION`), and async SMTP dispatch (`src/utils/mailer.py`).
+- **Brute-Force & Abuse Protection**: Atomic lockout counter (`LOGIN_MAX_ATTEMPTS=5`, `LOGIN_LOCKOUT_MINUTES=15`), dummy `bcrypt` checks preventing user enumeration, SlowAPI per-endpoint rate limiting, empty `User-Agent` enforcement, 14-tool scanner blacklist, and honeypot traps (`X-Honeypot-Trap`, `bot_trap`).
+- **Production Secrets Vault**: Env-first secret resolution (`src/utils/secrets.py`) with startup guards rejecting weak/missing `JWT_SECRET` when `ENV` is `prod`, `production`, or `staging`.
 
-### Machine Learning Engine
+### Machine Learning, Explainability & Web UI
 
-- **Ensemble Intelligence**: High-performance voting classifier combining Naive Bayes, SVM, and Random Forests.
-- **Deep Learning & RAG**: Transformer-based inference (`bert-base-uncased`) augmented by ChromaDB-powered Vector Search for semantic threat matching.
-- **Quantitative Risk Scoring**: Assess threats on a 0–100 scale with granular severity levels.
-- **Explainable AI (XAI)**: Generates human-readable justifications and local feature importance via **SHAP** for heuristic and ML flags.
-- **Adaptive Learning**: Automated retraining scheduler that updates models based on live user feedback, persisted via a central **SQLAlchemy ORM**.
+- **Ensemble Intelligence**: Supports Naive Bayes, Logistic Regression, calibrated SVM, Random Forest, HistGradientBoosting, LightGBM, and Voting/Stacking ensembles (`ensemble_model.pkl`) with mtime-aware hot reload caching.
+- **Deep Learning & Vector Search**: Optional HuggingFace Transformer (`ealvaradob/bert-finetuned-phishing`) and ChromaDB (`SentenceTransformer`) semantic similarity lookup with graceful fallback to ML + rules when optional packages are absent.
+- **Explainable AI (XAI)**: Token-level importance via SHAP (`LinearExplainer`, `TreeExplainer`) and `MultinomialNB` log-probability feature attribution ([src/models/explainability.py](src/models/explainability.py)).
+- **Adaptive Learning & Drift Monitoring**: Watermarked incremental retraining (`AdaptiveLearner`), buffered drift checks (`DriftMonitor`), and `0–100` heuristic risk scoring ([config/config.yaml](config/config.yaml)).
+- **Web Interface**: Analyst classifier console at `/` (10-flag forensic telemetry grid, header drawer, explainability, and live feedback) and model performance dashboard at `/dashboard` (`Chart.js`).
 
 ### Operations & Scalability
 
-- **Docker Orchestration**: Production-ready multi-container setup (API + Scheduler + Database) managed by `docker-compose` with loopback database isolation (`127.0.0.1`).
-- **Database Migrations**: Automated schema versioning via **Alembic** mapped to PostgreSQL/SQLite via SQLAlchemy.
-- **Background Processing**: Heavy computational tasks and external alerts are offloaded to **ARQ** (Redis-based async queue).
-- **Observability & Security Audit Logging**: Exposes a `/metrics` endpoint for **Prometheus** / Grafana, and logs structured security events to `logs/security_audit.log`.
-- **Gmail Integration**: Automated inbox scanning using secure Google OAuth2 flows. [Read the Integration Guide](docs/GMAIL_INTEGRATION.md).
+- **Docker Orchestration**: Multi-service `docker-compose.yml` running `api`, `worker` (ARQ), `redis`, `postgres`, `prometheus`, and `grafana` with loopback port bindings (`127.0.0.1`).
+- **Database Migrations**: SQLAlchemy ORM models versioned via Alembic (`alembic/versions/`).
+- **Observability & Streaming**: `/metrics` Prometheus instrumentation, `logs/security_audit.log`, `logs/compliance.log`, Kafka stream consumer ([src/stream/consumer.py](src/stream/consumer.py)), and optional Gmail OAuth2 inbox scanner ([docs/GMAIL_INTEGRATION.md](docs/GMAIL_INTEGRATION.md)).
 
 ---
 
 ## Documentation Index
 
-Explore our comprehensive documentation suite:
-
-- 📖 [API Documentation](docs/API_DOCUMENTATION.md) — Complete endpoint reference, auth schemas, rate limits, and error codes.
-- 🏗️ [System Architecture](docs/ARCHITECTURE.md) — Deep-dive into component design, pipelines, and data flow.
-- 🛡️ [Input Validation & Sanitization Guide](docs/INPUT_VALIDATION_AND_SANITIZATION.md) — Reference on XSS escaping, null-byte stripping, regex constraints, and Pydantic validators.
-- 🔒 [Security Audit & Compliance](docs/SECURITY_AUDIT_AND_COMPLIANCE.md) — Enterprise security posture, audit logging format (`logs/security_audit.log`), and compliance policies.
-- 🚀 [Enterprise Operations Guide](docs/ENTERPRISE_DEPLOYMENT.md) — HTTPS setup, Docker loopback isolation, secrets management, and disaster recovery.
-- 💻 [Developer Guide](docs/developer_guide.md) — Setup, testing instructions (**95/95 tests passing**), and codebase structure.
-- 🤖 [ML Training Guide](docs/ML_TRAINING_GUIDE.md) — Dataset generation, vectorizers, hyperparameter tuning, and ensemble training.
-- 🚩 [Security Flags Reference](docs/SECURITY_FLAGS.md) — Explanation of all 10 forensic threat rules.
-- 🛠️ [CLI Reference](docs/CLI_REFERENCE.md) — Usage instructions for `cli/manage.py`.
-- ✉️ [Gmail Integration Guide](docs/GMAIL_INTEGRATION.md) — Step-by-step setup for Gmail OAuth2 scanning.
-- 🤝 [Contributing Guidelines](docs/CONTRIBUTING.md) — Coding conventions, security guidelines, and PR workflow.
+- [API Documentation](docs/API_DOCUMENTATION.md) — Endpoints, authentication headers, schemas, rate limits, and error codes.
+- [System Architecture](docs/ARCHITECTURE.md) — Pipeline diagram, auth controls, forensic layers, and MLOps components.
+- [Input Validation & Sanitization](docs/INPUT_VALIDATION_AND_SANITIZATION.md) — Sanitizer rules, Pydantic field validators, and SQL parameterization.
+- [Security Audit & Compliance](docs/SECURITY_AUDIT_AND_COMPLIANCE.md) — Security controls matrix, audit log format, and retention policies.
+- [Enterprise Deployment Guide](docs/ENTERPRISE_DEPLOYMENT.md) — HTTPS, secrets management, Docker loopback isolation, and disaster recovery.
+- [Developer Guide](docs/developer_guide.md) — Local environment setup, CLI/pipeline commands, and test suites.
+- [ML Training Guide](docs/ML_TRAINING_GUIDE.md) — Dataset loading, vectorizers, hyperparameter tuning, and ensemble training.
+- [Security Flags Reference](docs/SECURITY_FLAGS.md) — Detailed breakdown of the 10 forensic security flags.
+- [CLI Reference](docs/CLI_REFERENCE.md) — Commands for `cli/manage.py` and `scripts/`.
+- [Gmail Integration Guide](docs/GMAIL_INTEGRATION.md) — Setup and OAuth2 configuration for Gmail inbox scanning.
+- [Contributing Guidelines](docs/CONTRIBUTING.md) — Coding standards, formatting (`black`), testing, and PR workflow.
 
 ---
 
@@ -83,38 +62,41 @@ Explore our comprehensive documentation suite:
 ### 1. Installation
 
 ```bash
-# Clone the repository
 git clone https://github.com/VIPHACKER100/PhishShield-Engine.git
 cd PhishShield-Engine
 
-# Create virtual environment
 python -m venv venv
 venv\Scripts\activate      # Windows
 # source venv/bin/activate # Linux/macOS
 
-# Install dependencies
 pip install -r requirements.txt
-
-# Run database migrations
 alembic upgrade head
 ```
 
-### 2. Run the Development Server
+### 2. Train Baseline Models (First Run)
 
 ```bash
-# Start API server
+python scripts/train_pipeline.py --generate --ensemble
+```
+
+### 3. Run the Server
+
+```bash
 python cli/manage.py serve --port 8000
 ```
 
-Access the interactive dashboard at [http://127.0.0.1:8000/dashboard](http://127.0.0.1:8000/dashboard).
+- **Classifier UI**: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
+- **Analytics Dashboard**: [http://127.0.0.1:8000/dashboard](http://127.0.0.1:8000/dashboard)
+- **OpenAPI Docs**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 
-### 3. Run Security & Unit Tests
+### 4. Run Tests & Formatting Checks
 
 ```bash
-python -m pytest tests/test_input_validation.py tests/test_secrets_audit.py tests/test_auth_unit.py tests/test_abuse_protection.py -v
+python -m black --check src/ tests/ setup.py cli/manage.py
+python -m pytest -v --tb=short
 ```
 
-> **95 / 95 tests passing** across all security test modules.
+> Verified full suite status: **174 passed** via `python -m pytest -v --tb=short`.
 
 ---
 
@@ -122,4 +104,4 @@ python -m pytest tests/test_input_validation.py tests/test_secrets_audit.py test
 
 **VIPHACKER100 (Aryan Ahirwar)**  
 *Cybersecurity Researcher | AI Security Lead*  
-*Last Updated: 2026-09-02*
+*Last Updated: 2026-12-08*

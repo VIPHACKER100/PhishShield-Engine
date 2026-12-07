@@ -94,13 +94,13 @@ python -m pytest tests/test_input_validation.py -v
 
 Covered scenarios:
 - HTML/XSS script tag escaping (`<script>alert(1)</script>`).
-- Null byte stripping (`\x00`).
+- Null byte stripping (`\x00`) and empty-after-sanitization rejection on prediction/feedback payloads.
 - SQL injection attempt rejection in usernames (`admin' OR 1=1--`).
 - Email newline/header injection rejection (`\r\nBcc: evil@hacker.io`).
-- Model name and label whitelist enforcement.
-- Domain syntax validation.
+- Model name and label whitelist enforcement (`optimized_*`, `ensemble_voting`, `ensemble_stacking`, etc.).
+- Domain syntax validation (including punycode `xn--` TLDs and 253-character length cap).
 
 ---
 
 **Maintainer**: VIPHACKER100 (Aryan Ahirwar)  
-**Last Updated**: 2026-09-02
+**Last Updated**: 2026-12-08

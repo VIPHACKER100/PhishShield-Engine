@@ -1,114 +1,99 @@
 # PhishShield-Engine: Enterprise Operations Guide
 
-The architecture of **PhishShield-Engine** implements rigorous operations governance for large-scale enterprise deployments. This document describes the disaster recovery, logging, analytics, zero-trust security controls, network isolation, and intelligence lifecycle components natively running underneath the ML pipeline.
+This guide covers secrets management, zero-trust auth controls, HTTP security headers, audit logging, network isolation, MLOps background execution, and disaster recovery for **PhishShield-Engine**.
 
 ---
 
-## 1. Secrets Management API & Zero-Trust Auth
+## 1. Secrets Management & Zero-Trust Auth
 
-To keep private tokens, database connections, and internal JWT signing keys isolated from source code, PhishShield relies completely on `src/utils/secrets.py` and a hardened authentication architecture.
+PhishShield isolates signing keys, SMTP credentials, and DB URLs in `src/utils/secrets.py` (`SecretsVault`).
 
 ### Secrets Vault Priority
 
-1. **Environment Variables (Highest Priority)**: Read directly from process environment (e.g. `export JWT_SECRET=...`, `export DATABASE_URL=...`).
-2. **Local Fallback (`config/secrets.json`)**: Used strictly for local dev convenience (`.gitignored`). Loaded *before* environment variables so environment variables always win.
+1. **Environment Variables (Highest Priority)**: Read from process env (`JWT_SECRET`, `APP_SECRET_KEY`, `DATABASE_URL`, `SMTP_HOST`, `ALERT_WEBHOOK_URL`, etc.). Empty `JWT_SECRET` falls through cleanly to `APP_SECRET_KEY` when set.
+2. **Local Fallback (`config/secrets.json`)**: Optional dev-only file (`.gitignored`, loaded with UTF-8 encoding before env overrides).
 
-> 🔒 **Production Startup Guard**: When `ENV=prod`, the application will immediately fail to start with a `RuntimeError` if `JWT_SECRET` is unconfigured or uses the default development placeholder string (`email-classifier-dev-secret-change-in-prod`).
+> **Production Startup Guard**: When `ENV` is `prod`, `production`, or `staging`, the application refuses to start (`RuntimeError`) if `JWT_SECRET` is missing or equals the dev placeholder (`email-classifier-dev-secret-change-in-prod`).
 
 ### Authentication Security Controls
 
-- **Password Hashing**: Passwords are hashed using `bcrypt` with automatic salt generation (`gensalt()`). Passwords must be at least 8 characters long and contain at least one digit and one special character.
-- **Short-Lived JWT Tokens**: Signed using `HS256` with 1-hour expiration by default (`JWT_EXPIRY_HOURS=1`). Each token includes unique `jti` (JWT ID) and `iat` (Issued At) claims.
-- **Brute-Force & Lockout Protection**: Accounts are automatically locked for 15 minutes (`LOGIN_LOCKOUT_MINUTES=15`) after 5 consecutive failed login attempts (`LOGIN_MAX_ATTEMPTS=5`).
-- **User Enumeration Defense**: Constant-time dummy `bcrypt` verification on unknown usernames to prevent timing attacks. All authentication failure responses return a generic `401 Unauthorized` ("Invalid credentials").
-- **API Key Hardening**: API keys use the `pse_` prefix and are evaluated using constant-time string comparison (`hmac.compare_digest`).
-- **Secure Password Reset**: One-time reset tokens generated via `secrets.token_urlsafe(32)` expire after 1 hour (`RESET_TOKEN_EXPIRY_HOURS=1`). Only the SHA-256 hash of the token is stored in the database.
-- **Per-Endpoint Rate Limiting**: Enforced via `SlowAPI`:
-  - `POST /auth/login`: 5 requests/minute per IP
-  - `POST /auth/register`: 3 requests/minute per IP
-  - `POST /auth/password-reset-request`: 3 requests/minute per IP
-  - `POST /auth/password-reset`: 5 requests/minute per IP
+- **Password Hashing**: `bcrypt.gensalt()` with minimum length 8, 128-char maximum, 1+ digit, and 1+ special character.
+- **Short-Lived JWT Tokens & Revocation**: Signed with `HS256` (1-hour default lifetime via `JWT_EXPIRY_HOURS`), carrying `sub`, `role`, `iat`, `exp`, and `jti`. `POST /auth/logout` (requires Bearer JWT) inserts `jti` into `revoked_tokens`.
+- **Brute-Force & Lockout Protection**: Atomic SQL counter updates lock accounts for 15 minutes (`LOGIN_LOCKOUT_MINUTES=15`) after 5 consecutive failures (`LOGIN_MAX_ATTEMPTS=5`) and auto-reset upon expiry.
+- **User Enumeration Defense**: Constant-time dummy `bcrypt` verification on unknown users; all login failures return generic `401 Invalid credentials`.
+- **API Key Hardening**: `pse_` keys are stored only as SHA-256 hashes (`api_key_hash`) plus masked display prefixes (`api_key_prefix`), verified via `hmac.compare_digest()`, and rotatable via `POST /auth/api-key/rotate`. Legacy plaintext fallback is strictly scoped to pre-migration rows (`api_key_hash IS NULL`).
+- **Async Email Dispatch & Verification**: Password reset and email verification emails send via `BackgroundTasks` + `src/utils/mailer.py` (STARTTLS on port 587 or `SMTP_SSL` on port 465; no unencrypted cleartext downgrade).
+- **Per-Endpoint Rate Limiting**: Shared `SlowAPI` limiter (`src/api/limiter.py`):
+  - `POST /auth/login`: 10/min
+  - `POST /auth/register`: 3/min
+  - `POST /auth/password-reset-request` & `POST /auth/verify-email-request`: 3/min
+  - `POST /auth/password-reset` & `POST /auth/verify-email`: 5/min
+  - `POST /predict/batch`: 5/min (authenticated)
 
 ---
 
 ## 2. HTTPS & Security Headers Middleware
 
-PhishShield automatically enforces production HTTP security headers on all API responses via FastAPI middleware (`src/api/app.py`):
+Enforced via FastAPI middleware in `src/api/app.py` (with outermost `CORSMiddleware` configured via `CORS_ORIGINS`):
 
 - **Strict-Transport-Security (HSTS)**: `max-age=31536000; includeSubDomains; preload`
 - **X-Content-Type-Options**: `nosniff`
 - **X-Frame-Options**: `DENY`
 - **X-XSS-Protection**: `1; mode=block`
 - **Referrer-Policy**: `strict-origin-when-cross-origin`
-- **Content-Security-Policy**: Restricted default, script, style, and font sources.
-- **HTTPS Enforcement**: Set `ENFORCE_HTTPS=true` in `.env` to automatically redirect all HTTP requests to HTTPS via `HTTPSRedirectMiddleware`.
+- **Content-Security-Policy**: `default-src 'self'; script-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:;`
+- **HTTPS & Reverse Proxies**: Set `ENFORCE_HTTPS=true` or `ENABLE_HTTPS_REDIRECT=true` when `_IS_PROD` is enabled. Behind a TLS-terminating reverse proxy (Nginx/Traefik), run Uvicorn with `--proxy-headers` and adjust `--workers` as needed so `request.url.scheme` and client IPs resolve accurately. `CORSMiddleware` is registered outermost so early `403`/`429` responses retain configured CORS headers.
 
 ---
 
 ## 3. Dedicated Security Audit Logging (`logs/security_audit.log`)
 
-In addition to standard operational logs (`logs/app.log`), PhishShield writes structured audit events to `logs/security_audit.log` via `security_logger` (`src/utils/logger.py`).
+Structured security audit logs are written to `logs/security_audit.log` via `security_logger` (`src/utils/logger.py`, `propagate = False`, CR/LF sanitized):
 
-### Log Event Format
-`[TIMESTAMP] [LEVEL] [SECURITY] EVENT=<type> IP=<ip> USER=<user> DETAIL=<detail>`
+```text
+[TIMESTAMP] [LEVEL] [SECURITY] EVENT=<type> IP=<ip> USER=<user> DETAIL=<detail>
+```
 
-### Tracked Security Events
-- `USER_REGISTERED`: Successful account creation.
-- `AUTH_SUCCESS`: Successful user authentication.
-- `AUTH_FAILURE`: Failed login attempt (wrong password or locked account).
-- `ACCOUNT_LOCKED`: Account locked due to exceeding max failure threshold.
-- `PASSWORD_RESET_REQUESTED` & `PASSWORD_RESET_SUCCESS`: Password reset activity.
-- `RATE_LIMIT_EXCEEDED`: Client exceeded endpoint rate limit threshold.
-- `BOT_ATTACK_BLOCKED`: Request from blacklisted vulnerability scanner User-Agent.
-- `BOT_BLOCKED_EMPTY_UA`: Request to API endpoint without User-Agent header.
-- `BOT_HONEYPOT_TRIGGERED`: Request containing honeypot header (`X-Honeypot-Trap`).
-- `CLIENT_ERROR` & `SERVER_ERROR`: 4xx / 5xx HTTP response anomalies.
-- `SYSTEM_STARTUP`: Server lifecycle events.
+Events include `SYSTEM_STARTUP`, `USER_REGISTERED`, `AUTH_SUCCESS`, `AUTH_FAILURE`, `ACCOUNT_LOCKED`, `PASSWORD_RESET_REQUESTED`, `PASSWORD_RESET_SUCCESS`, `RATE_LIMIT_EXCEEDED`, `BOT_ATTACK_BLOCKED`, `BOT_BLOCKED_EMPTY_UA`, `BOT_HONEYPOT_TRIGGERED`, `CLIENT_ERROR`, and `SERVER_ERROR`.
 
 ---
 
 ## 4. Database & Infrastructure Network Isolation
 
-Direct public access to internal databases and message queues is strictly prohibited in containerized deployments (`docker-compose.yml`):
+In `docker-compose.yml`, backing services bind to loopback only (`127.0.0.1`):
+- **PostgreSQL**: `127.0.0.1:5432:5432` (with `pg_isready` healthcheck)
+- **Redis**: `127.0.0.1:6379:6379`
+- **Prometheus**: `127.0.0.1:9090:9090`
+- **Grafana**: `127.0.0.1:3000:3000` (persisted via `grafana_data`)
 
-- **PostgreSQL**: Bound to `127.0.0.1:5432:5432` (loopback only; inaccessible from public `0.0.0.0`).
-- **Redis**: Bound to `127.0.0.1:6379:6379` (loopback only).
-- **Prometheus**: Bound to `127.0.0.1:9090:9090`.
-- **Grafana**: Bound to `127.0.0.1:3000:3000`.
+Both `api` and `worker` mount `./models:/app/models` and `./logs:/app/logs`.
 
 ---
 
-## 5. Automated Model Lifecycle (MLOps) & Processing
+## 5. Automated Model Lifecycle (MLOps) & Background Processing
 
-The internal Machine Learning ecosystem governs its own drift, monitoring, and validation.
-
-- **Background Queueing (ARQ & Redis):** High-latency predictions and background tasks (like `check_drift` and `trigger_security_alert`) are decoupled from the FastAPI request cycle using **ARQ** backed by Redis.
-- **A/B Testing:** Multi-pipeline inference runs internally handled by `src/models/ab_testing.py` where traffic can dynamically split between Naive Bayes, SVM, and Transformers.
-- **Retrain Daemon:** `scripts/retrain_scheduler.py` is an asynchronous worker. It analyzes records in `data/feedback.db` (SQLite) and initiates GridSearch without server downtime. Feedback is also mirrored to `data/feedback/feedback_data.csv`.
-- **Deep Learning Architecture Base:** `src/models/deep_learning.py` runs Transformer pipelines (`bert-base-uncased`) and leverages ChromaDB semantic caching to avoid repeated inferences.
+- **Background Queueing (ARQ & Redis)**: Offloads `check_drift` (20-item buffered drift detection against preprocessed baseline) and `send_security_alert` (`ALERT_WEBHOOK_URL`) to `src/core/worker.py`, with 30s ARQ cooldown and synchronous thread fallback when Redis is unavailable.
+- **A/B Testing**: `src/models/ab_testing.py` supports dynamic routing when `ENABLE_AB_TEST=true`; otherwise unpinned `/predict` requests default to `best_model`.
+- **Adaptive Retraining Daemon**: `scripts/retrain_scheduler.py` monitors the `Feedback` SQLAlchemy table (`DATABASE_URL` / `data/phishshield.db`) via `AdaptiveLearner`, using processed-ID watermarks (`models/adaptive_state.json`) and deduplication to prevent duplicate retraining cycles.
+- **Deep Learning & Vector Search**: Optional `ealvaradob/bert-finetuned-phishing` (`DeepLearningModel`) and ChromaDB `VectorSearchDB` fallback cleanly to traditional ML + heuristic rules if heavy libraries are not installed.
 
 ---
 
 ## 6. Analytics, Explainability (XAI), & Observability
 
-For cybersecurity analysts reviewing inbound traffic spikes:
-
-- `POST /export-report`: Compiles an immediately readable mapping merging all 10 active Forensic Rules (including `cyrillic_url`) alongside the Scikit-learn outputs.
-- `GET /metrics`: Native **Prometheus** endpoint exposing model inference latencies, API request rates, and active threat detection histograms. Ideal for Grafana integrations.
-- **SHAP Integration:** The XAI pipeline utilizes `shap.LinearExplainer` to explicitly assign weight and threat contribution to individual tokens in the email body.
-- **Unified DB Migrations**: Schema evolution is managed deterministically via **Alembic** (`alembic upgrade head`).
+- `POST /export-report`: Compiles forensic breakdown across all 10 security rules alongside ML verdict and raw-text snapshot.
+- `GET /metrics`: Prometheus endpoint via `prometheus-fastapi-instrumentator`.
+- **SHAP Integration (`src/models/explainability.py`)**: Unwraps `CalibratedClassifierCV`, aggregates `VotingClassifier`/`StackingClassifier` estimators, and supports `LinearExplainer`, `TreeExplainer`, and `MultinomialNB` log-probability feature attribution.
+- **Unified DB Migrations**: Managed via **Alembic** (`alembic upgrade head`).
 
 ---
 
-## 7. Chaos Monkey & Production Load Testing
+## 7. Load Testing & Disaster Recovery
 
-To ensure reliability scaling past standard 60-RPM environments limiters:
-
-- We deploy `scripts/benchmark.py` which triggers `asyncio` parallel threading designed to rapidly bombard the `POST /predict/batch` endpoint.
-- PhishShield-Engine handles up to 10,000 parallel multi-email bulk arrays utilizing Uvicorn multi-threading and ARQ task distribution.
-- During severe instance failure, `scripts/restore_backup.py` pulls active Vectorizer, Models, and Model Registry configurations out of `/backups`.
+- `scripts/benchmark.py`: Async stress client targeting `/predict/batch` (configured via `PHISHSHIELD_API_KEY`).
+- `scripts/backup.py` & `scripts/restore_backup.py`: Snapshot and restore `models/`, `data/threat_intel.db`, `config/`, and `experiments/` backups cleanly across directories.
 
 ---
 
 **Maintainer**: VIPHACKER100 (Aryan Ahirwar)  
-**Last Updated**: 2026-09-02
+**Last Updated**: 2026-12-08

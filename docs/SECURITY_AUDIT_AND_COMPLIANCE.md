@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-**PhishShield-Engine** maintains a zero-trust, enterprise-ready security architecture. This document defines the security posture, structured audit logging standards (`logs/security_audit.log`), data retention compliance (`logs/compliance.log`), access control controls, and verification test metrics.
+**PhishShield-Engine** implements layered application, transport, authentication, and data-governance controls backed by structured audit logging (`logs/security_audit.log`) and automated retention enforcement (`logs/compliance.log`).
 
 ---
 
@@ -10,74 +10,61 @@
 
 | Security Layer | Implementation Details | Target Vulnerability / Threat |
 |---|---|---|
-| **Password Hashing** | `bcrypt` work-factor salting with 8+ char complexity (digit + special char) | Plaintext credential exposure, weak passwords |
-| **Bcrypt DoS Protection** | 128-character limit on all password inputs | CPU exhaustion via ultra-long password strings |
-| **Session Security** | Short-lived JWTs (1 hour), `jti` & `iat` claims, HS256 signature | Session hijacking, replay attacks |
-| **Account Lockout** | Account locked 15 minutes after 5 consecutive failed logins (`locked_until`) | Brute-force dictionary attacks |
-| **Enumeration Protection** | Constant-time dummy `bcrypt` checks on unknown users; generic 401 response | User enumeration, timing attacks |
-| **API Key Comparison** | `hmac.compare_digest()` for `pse_` API keys | Timing side-channel attacks |
-| **IDOR Defense** | Ownership checks `resource.user_id == current_user.id` on all resource routes | Insecure Direct Object References |
-| **Rate Limiting** | SlowAPI per-endpoint limits (`5/min` login, `15/min` predict, `5/min` batch) | API abuse, Denial of Service |
-| **Anti-Bot Protection** | Empty User-Agent block, 14-tool scanner blacklist (`sqlmap`, `nikto`), honeypot traps | Automated scraping, automated exploit scanning |
-| **Deployment Security** | HSTS, CSP, X-Frame-Options, `127.0.0.1` loopback PostgreSQL/Redis bindings | Public database exposure, Clickjacking, XSS |
-| **Input Sanitization** | Null-byte stripping, HTML escaping, strict regex for username/domain/token | Stored/Reflected XSS, SQL injection |
-| **Zero-Trust Secrets** | Environment-first vault, `ENV=prod` startup guard refusing default keys | Hardcoded secrets, credential leaks |
+| **Password Hashing** | `bcrypt.gensalt()` requiring 8+ chars (1+ digit, 1+ special char) | Weak passwords, rainbow-table exposure |
+| **Bcrypt DoS Protection** | 128-character limit enforced on all password inputs | CPU exhaustion via oversized passwords |
+| **Session & Revocation** | Short-lived HS256 JWTs (`sub`, `role`, `iat`, `exp`, `jti`, 1h default) + DB revocation via `POST /auth/logout` | Stolen token replay, post-logout session reuse |
+| **Account Lockout** | Atomic SQL failure increments locking accounts for 15 min after 5 bad logins; expired lockouts auto-reset | Brute-force credential stuffing |
+| **Enumeration Protection** | Constant-time dummy `bcrypt` verification on unknown usernames; generic `401 Invalid credentials` | Account enumeration timing attacks |
+| **Hashed API Keys** | `pse_` API keys stored as SHA-256 hashes (`api_key_hash`) + masked prefix, verified via `hmac.compare_digest()` | DB leak credential exposure, timing oracles |
+| **IDOR & RBAC Defense** | Resource queries enforce `user_id == current_user.id` (`404` on mismatch); `require_admin` gates `POST /auth/admin/retention` | Horizontal & vertical privilege escalation |
+| **Rate Limiting** | Shared SlowAPI limiter (`10/min` login, `3/min` register/reset-req, `15/min` predict, `5/min` batch, `60/min` default) | API abuse, credential spraying, scraping |
+| **Anti-Bot & CORS Order** | Empty `User-Agent` block, 14-tool scanner blacklist, honeypot header/payload traps, outermost `CORSMiddleware` | Automated scanners, missing CORS headers on `403`/`429` |
+| **Deployment Security** | HSTS, CSP, `X-Frame-Options: DENY`, `nosniff`, `127.0.0.1` loopback PostgreSQL/Redis bindings | Clickjacking, XSS, exposed internal services |
+| **Input Sanitization** | Null-byte/control stripping, `html.escape`, empty-after-sanitization rejection, strict domain/username regex & model allowlists | Stored/Reflected XSS, SQLi, path traversal |
+| **Zero-Trust Secrets** | Env-first `SecretsVault` rejecting missing/default `JWT_SECRET` when `ENV` is `prod`, `production`, or `staging` | Hardcoded secret leaks |
 
 ---
 
 ## 2. Structured Security Audit Log Standard (`logs/security_audit.log`)
 
-Security audit events are written to `logs/security_audit.log` via `security_logger` (`src/utils/logger.py`) using rotating file handlers (10MB, 10 backups).
+Audit events write to `logs/security_audit.log` via `security_logger` (`src/utils/logger.py`, `propagate = False`, CR/LF sanitized, rotating 10MB files):
 
-### Log Format
-`[TIMESTAMP] [LEVEL] [SECURITY] EVENT=<type> IP=<ip> USER=<user> DETAIL=<detail>`
+```text
+[TIMESTAMP] [LEVEL] [SECURITY] EVENT=<type> IP=<ip> USER=<user> DETAIL=<detail>
+```
 
-### Event Directory
+### Tracked Event Types
 
 | Event Name | Trigger Condition | Severity |
 |---|---|---|
-| `SYSTEM_STARTUP` | Application process initialization | INFO |
-| `USER_REGISTERED` | Successful user creation | INFO |
+| `SYSTEM_STARTUP` | Application startup initialization | INFO |
+| `USER_REGISTERED` | Successful account creation | INFO |
 | `AUTH_SUCCESS` | Successful login authentication | INFO |
-| `AUTH_FAILURE` | Failed login attempt (wrong password or nonexistent user) | WARNING |
-| `ACCOUNT_LOCKED` | Account locked due to 5 consecutive failures | WARNING |
-| `PASSWORD_RESET_REQUESTED` | Password reset token generated | INFO |
-| `PASSWORD_RESET_SUCCESS` | Password changed via reset token | INFO |
-| `RATE_LIMIT_EXCEEDED` | Client exceeded endpoint rate limit threshold | WARNING |
-| `BOT_ATTACK_BLOCKED` | Request from blacklisted scanner User-Agent | WARNING |
-| `BOT_BLOCKED_EMPTY_UA` | Request to API endpoint without User-Agent header | WARNING |
-| `BOT_HONEYPOT_TRIGGERED` | Request containing `X-Honeypot-Trap` or `X-Bot-Check` header | WARNING |
-| `CLIENT_ERROR` | HTTP 4xx response anomaly (400, 401, 403, 404, 422) | INFO / WARNING |
-| `SERVER_ERROR` | HTTP 5xx response anomaly | ERROR |
+| `AUTH_FAILURE` | Wrong credentials or locked account attempt | WARNING |
+| `ACCOUNT_LOCKED` | Account locked after max failed attempts | WARNING |
+| `PASSWORD_RESET_REQUESTED` / `PASSWORD_RESET_SUCCESS` | Reset token issued / consumed | INFO |
+| `RATE_LIMIT_EXCEEDED` | Endpoint rate limit exceeded | WARNING |
+| `BOT_ATTACK_BLOCKED` / `BOT_BLOCKED_EMPTY_UA` / `BOT_HONEYPOT_TRIGGERED` | Anti-bot middleware block | WARNING |
+| `CLIENT_ERROR` / `SERVER_ERROR` | 4xx / 5xx HTTP anomalies | INFO / WARNING / ERROR |
 
 ---
 
-## 3. Compliance & Data Retention (`logs/compliance.log`)
+## 3. Compliance, Anonymization & Data Retention (`logs/compliance.log`)
 
-PhishShield enforces automated compliance retention governed by `config/config.yaml` (`auto_retention_days: 30`).
-
-- Data retention policies and forensic overrides log to `logs/compliance.log` via `src/utils/compliance.py`.
-- Anonymization pipeline (`src/utils/anonymizer.py`) automatically strips PII (email addresses, phone numbers, SSNs, credit cards) from email text before saving feedback entries.
+- **Retention Enforcement (`src/utils/compliance.py`)**: Purges `Feedback`, `UsageLog`, expired `RevokedToken` entries, and aged rows in `data/feedback/feedback_data.csv` beyond `compliance.retention_days` (default `30` in `config/config.yaml`), callable via `python cli/manage.py retention` or admin endpoint `POST /auth/admin/retention`.
+- **PII Anonymization (`src/utils/anonymizer.py`)**: Replaces emails, URLs, phones, SSNs, credit cards, and IP addresses with typed placeholders before logging feedback, while preserving common security/phishing vocabulary.
 
 ---
 
-## 4. Verification Test Metrics
+## 4. Verification Test Suite
 
-Security mechanisms are validated by an automated test suite (**95 / 95 tests passing**):
+The full verification suite runs **174 tests** covering API auth hardening, IDOR ownership, validation, anti-bot controls, secrets guards, security heuristics, preprocessing, vectorization, explainability, and MLOps pipelines:
 
 ```bash
-# Execute full security test suite
-python -m pytest tests/test_input_validation.py tests/test_secrets_audit.py tests/test_auth_unit.py tests/test_abuse_protection.py -v
+python -m pytest -v --tb=short
 ```
-
-### Test Breakdown
-
-- `tests/test_input_validation.py`: 29 tests (XSS, null bytes, regex username/domain/token, schema validators)
-- `tests/test_secrets_audit.py`: 16 tests (env priority, prod startup guard, gitignore rules, Kafka config)
-- `tests/test_auth_unit.py`: 21 tests (bcrypt hashing, JWT lifetime, account lockout, IDOR protection)
-- `tests/test_abuse_protection.py`: 29 tests (rate limits, bot User-Agent blacklist, honeypot traps)
 
 ---
 
 **Maintainer**: VIPHACKER100 (Aryan Ahirwar)  
-**Last Updated**: 2026-09-02
+**Last Updated**: 2026-12-08
