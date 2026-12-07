@@ -118,7 +118,7 @@ def test_alerts_webhook_dispatch(monkeypatch, tmp_path):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ALERT_WEBHOOK_URL", "https://hooks.example.test/alert")
-    with patch("src.security.alerts.urllib.request.urlopen") as mock_open:
+    with patch("src.security.alerts.httpx.post") as mock_post:
         alerts.trigger_security_alert(
             "Phishing",
             {
@@ -127,7 +127,7 @@ def test_alerts_webhook_dispatch(monkeypatch, tmp_path):
                 "email_text": "secret",
             },
         )
-        mock_open.assert_called_once()
+        mock_post.assert_called_once()
     assert os.path.exists(tmp_path / "data" / "security_alerts.log")
 
 

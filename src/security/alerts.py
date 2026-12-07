@@ -2,11 +2,13 @@
 Alerting System — Trigger notifications for high-risk security events.
 """
 
-import json
 import os
 import threading
-import urllib.request
 from datetime import datetime, timezone
+from urllib.parse import urlparse
+
+import httpx
+
 from src.utils.config_loader import settings
 from src.utils.logger import logger
 
@@ -49,16 +51,12 @@ def trigger_security_alert(event_type: str, details: dict):
 
 def _send_webhook_alert(webhook_url: str, payload: dict):
     """Best-effort webhook POST notification for high-risk alerts."""
+    parsed = urlparse(webhook_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        logger.warning("Skipping alert webhook with invalid URL scheme.")
+        return
     try:
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            webhook_url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=3):
-            pass
+        httpx.post(webhook_url, json=payload, timeout=3.0)
     except Exception as exc:
         logger.warning("Alert webhook delivery failed: %s", exc)
 
