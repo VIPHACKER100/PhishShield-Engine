@@ -17,13 +17,13 @@ Users must register and login to receive a **JSON Web Token (JWT)**, which must 
 | Username regex | Strict pattern `^[a-zA-Z0-9_-]{3,50}$` (alphanumeric, hyphens, underscores only) |
 | Text sanitization | Null bytes (`\0`) stripped; HTML tags escaped (`html.escape`) to eliminate XSS |
 | JWT lifetime | **1 hour** (configurable via `JWT_EXPIRY_HOURS`) |
-| JWT claims | `sub`, `iat`, `exp`, `jti` (unique ID per token) |
+| JWT claims | `sub`, `role`, `iat`, `exp`, `jti` (unique revocable ID per token) |
 | Account lockout | After **5** consecutive failures, locked for **15 minutes** |
-| Rate limit — login | **5 requests / minute** per IP |
+| Rate limit — login | **10 requests / minute** per IP |
 | Rate limit — register | **3 requests / minute** per IP |
 | Rate limit — reset | **3 requests / minute** per IP |
 | User enumeration | All auth failure responses are identical — no distinction between "wrong password" and "no such user" |
-| API key comparison | Constant-time via `hmac.compare_digest()` — no timing oracle |
+| API key storage & comparison | SHA-256 hashed (`api_key_hash` + `api_key_prefix`) compared in constant time via `hmac.compare_digest()` |
 | Bot detection | Empty `User-Agent` blocked on all API routes; malicious scanners blacklisted |
 | Honeypot traps | Hidden `bot_trap` field in request payloads; populated values → HTTP 422 |
 
@@ -64,7 +64,7 @@ Users must register and login to receive a **JSON Web Token (JWT)**, which must 
 ### 2. User Login
 
 - **URL**: `POST /auth/login`
-- **Rate limit**: 5 / minute per IP
+- **Rate limit**: 10 / minute per IP
 - **Payload**:
 
 ```json
@@ -99,7 +99,7 @@ Users must register and login to receive a **JSON Web Token (JWT)**, which must 
 }
 ```
 
-> ⚠️ `_dev_token` is present in development mode only. In production, remove this field and deliver the token via email out-of-band.
+> ⚠️ `_dev_token` is automatically omitted when `ENV=prod`, and tokens are delivered via SMTP when `SMTP_HOST` is configured.
 
 Token properties:
 - Generated with `secrets.token_urlsafe(32)` (256-bit entropy)
@@ -166,6 +166,25 @@ The following endpoints allow authenticated users to view and manage their own r
 - **Auth**: Required (`Bearer <JWT>` or `X-API-Key`)
 - **Response**: `200 OK` if owned by user; `404 Not Found` if not owned or missing.
 
+#### Logout (JWT Revocation)
+- **URL**: `POST /auth/logout`
+- **Auth**: Required (`Bearer <JWT>`)
+- **Response**: `{ "detail": "Logged out successfully.", "revoked": true }` (records `jti` in `revoked_tokens`).
+
+#### Rotate API Key
+- **URL**: `POST /auth/api-key/rotate`
+- **Auth**: Required (`Bearer <JWT>` or `X-API-Key`)
+- **Response**: `{ "username": "alice", "api_key": "pse_<new 48-char hex>" }`.
+
+#### Email Verification
+- `POST /auth/verify-email-request` (`3 / minute`, `{ "username": "alice" }`) — issues verification token (emailed when `SMTP_HOST` is configured).
+- `POST /auth/verify-email` (`5 / minute`, `{ "username": "alice", "token": "..." }`) — marks `is_email_verified = true`.
+
+#### Compliance Retention (Admin Only)
+- **URL**: `POST /auth/admin/retention`
+- **Auth**: Required (`role == "admin"`, returns `403` otherwise)
+- **Response**: `{ "status": "completed", "deleted": { "feedback_deleted": 0, "usage_logs_deleted": 0 }, "actor": "<admin>" }`.
+
 ---
 
 ### Authentication Headers
@@ -192,10 +211,12 @@ All API endpoints are protected by multi-layer abuse controls applied at the mid
 | `POST /predict/batch` | 5 / minute |
 | `POST /export-report` | 10 / minute |
 | `POST /feedback` | 10 / minute |
-| `POST /auth/login` | 5 / minute |
+| `POST /auth/login` | 10 / minute |
 | `POST /auth/register` | 3 / minute |
 | `POST /auth/password-reset-request` | 3 / minute |
 | `POST /auth/password-reset` | 5 / minute |
+| `POST /auth/verify-email-request` | 3 / minute |
+| `POST /auth/verify-email` | 5 / minute |
 | **Global default** | 60 / minute |
 
 Exceeded limits return **HTTP 429** with `{ "detail": "Rate limit exceeded. Please slow down your requests." }` and are logged to `logs/security_audit.log`.
@@ -295,7 +316,18 @@ Full forensic breakdown of an email's threat indicators.
 ### 11. A/B Testing Analytics
 
 - **URL**: `GET /ab/summary`
-- **Response**: `{ "naive_bayes": {"count": 10}, "svm": {"count": 12} }`
+- **Notes**: Active traffic splitting is gated behind `ENABLE_AB_TEST=true` (when disabled, unpinned predictions default to `best_model`).
+- **Response**:
+
+```json
+{
+  "total_predictions": 22,
+  "per_variant": {
+    "naive_bayes": { "total": 10, "spam": 5, "ham": 5, "avg_confidence": 0.91 },
+    "svm": { "total": 12, "spam": 6, "ham": 6, "avg_confidence": 0.94 }
+  }
+}
+```
 
 ---
 

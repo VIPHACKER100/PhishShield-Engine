@@ -16,9 +16,9 @@ All raw input entering the system passes through centralized validation and sani
 |---|---|---|
 | `sanitize_text()` | Strips null bytes (`\0`), removes non-printable ASCII control characters (`\x00-\x08\x0b\x0c\x0e-\x1f\x7f`), HTML-escapes script tags (`<script>`, `<iframe>`, `javascript:`) via `html.escape`, and truncates to `max_length`. | Prevents Stored/Reflected XSS, HTML injection, null-byte truncation attacks, and buffer bloat. |
 | `validate_username()` | Enforces regex `^[a-zA-Z0-9_-]{3,50}$`. Rejects spaces, quotes, control characters, and SQL injection syntax (`admin' OR 1=1--`). | Prevents SQL injection, command injection, and username-based XSS attacks. |
-| `validate_domain()` | Enforces FQDN domain regex `^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$`. Converts domains to lowercase. | Prevents bad data insertion and SQL formatting errors in threat intelligence DB. |
+| `validate_domain()` | Enforces max length (253 chars) and FQDN regex supporting standard `[a-zA-Z]{2,63}` and punycode `xn--[a-zA-Z0-9-]{1,59}` TLDs. Converts domains to lowercase. | Prevents bad data insertion and SQL formatting errors in threat intelligence DB. |
 | `validate_token()` | Enforces URL-safe token regex `^[a-zA-Z0-9._-]{1,128}$`. | Prevents token tampering and malformed key injection. |
-| `validate_model_name()` | Whitelist validation: `naive_bayes`, `svm`, `ensemble`, `transformers`, `deep_learning`. | Prevents model path traversal and arbitrary execution. |
+| `validate_model_name()` | Whitelist validation covering `naive_bayes`, `logistic_regression`, `svm`, `random_forest`, `gradient_boosting`, `lgbm`, `decision_tree`, `ensemble`, `ensemble_model`, `ensemble_voting`, `ensemble_stacking`, `optimized_*`, `transformers`, `deep_learning`, and `unknown`. | Prevents model path traversal and arbitrary execution. |
 | `validate_label()` | Whitelist validation: `spam` or `ham`. | Prevents classification label manipulation. |
 
 ---
@@ -86,7 +86,7 @@ python cli/manage.py block "invalid domain spaces"
 
 ## 4. Test Suite & Verification
 
-The validation suite is verified via `tests/test_input_validation.py` (**29 / 29 tests passing**):
+The validation suite is verified via `tests/test_input_validation.py`:
 
 ```bash
 python -m pytest tests/test_input_validation.py -v

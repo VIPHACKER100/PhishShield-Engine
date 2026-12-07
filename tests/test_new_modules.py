@@ -169,10 +169,12 @@ def test_worker_tasks():
     async def _run():
         with patch("src.core.worker.drift_monitor.check", mock_drift), patch(
             "src.core.worker.trigger_security_alert", mock_alert
+        ), patch("src.core.worker._WORKER_DRIFT_BATCH", 1), patch(
+            "src.core.worker._worker_drift_buffer", []
         ):
 
             await check_drift(None, "email text", "ham")
-            mock_drift.assert_called_once_with(["email text"], ["ham"])
+            mock_drift.assert_called_once_with(["ham"], ["email text"])
 
             result_dict = {"prediction": "spam", "security_risk_score": 85}
             await send_security_alert(None, "Phishing", result_dict)

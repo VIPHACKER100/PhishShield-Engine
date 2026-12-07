@@ -21,7 +21,7 @@ graph TD
     %% Auth Endpoints (hardened)
     subgraph AuthEngine[Authentication Engine]
         B_Reg[POST /auth/register — 3/min limit]
-        B_Login[POST /auth/login — 5/min limit]
+        B_Login[POST /auth/login — 10/min limit]
         B_ResetReq[POST /auth/password-reset-request — 3/min]
         B_Reset[POST /auth/password-reset — 5/min]
     end
@@ -103,7 +103,7 @@ The authentication layer was fully overhauled with production-grade security con
 | User enumeration prevention | Dummy bcrypt check on unknown usernames — uniform response time |
 | API key comparison | `hmac.compare_digest()` — constant-time, prevents timing oracle |
 | Password reset | Single-use, SHA-256-hashed, time-limited (1 hour) tokens |
-| Per-endpoint rate limits | Login: 5/min · Register: 3/min · Reset: 3/min (per IP) |
+| Per-endpoint rate limits | Login: 10/min · Register: 3/min · Reset Request: 3/min (per IP) |
 | Password policy | 8+ chars + digit + special character |
 | Production startup guard | App refuses to start if `JWT_SECRET` is absent or is the dev placeholder |
 
@@ -113,7 +113,7 @@ Manages and isolates internal tokens:
 
 - **Priority order** (highest → lowest): OS environment variables → `config/secrets.json`
 - `config/secrets.json` is `.gitignored` to prevent token leakage
-- In production (`ENV=prod`), raises `RuntimeError` at startup if `JWT_SECRET` is missing or equals the known dev placeholder
+- In production (`ENV=prod` / `production` / `staging`), raises `RuntimeError` at startup if `JWT_SECRET` is missing or equals the known dev placeholder
 - All auth components access secrets via `vault.get("JWT_SECRET")` — the key is never hardcoded
 
 ### 4. Database & Migrations (`src/core/database.py` + `alembic/`)
@@ -137,26 +137,26 @@ Manages and isolates internal tokens:
 
 ### 6. Preprocessing & Normalization (`src/preprocessing/`)
 
-- **Text Cleaner**: Every raw email is stripped of encoding, normalized to UTF-8 lowercase, and cleaned of extraneous newlines.
-- **Anonymizer**: All PII, including names and email addresses, is replaced with regex placeholders before the string hits threat storage.
+- **Text Cleaner**: Every email is lowercased, stripped of URLs/numbers/punctuation, filtered for stopwords, tokenized, and stemmed (`nltk.PorterStemmer`).
+- **Anonymizer**: Sensitive PII (emails, phones, SSNs, cards, IPs, URLs) is masked with deterministic placeholders before storage or reporting.
 
-### 6. Forensic Security Scanning (`src/security/`)
+### 7. Forensic Security Scanning (`src/security/`)
 
 The deterministic, rules-based engine that acts adjacent to the ML predictors:
 
-- **Homograph Protection**: Checks string buffers against Latin, Cyrillic, and Greek Unicode pools.
-- **Cyrillic URL Detection**: Scans extracted URLs for Cyrillic characters (`[\u0400-\u04FF]`).
-- **URL & Zero-width Obfuscation**: Scans for embedded zero-width joiners (`\u200D`, `\u200B`).
-- **Brand Intelligence**: Fuzzy-matching against protected brand lists using Levenshtein distance.
+- **Homograph Protection**: Checks URL hostnames and email tokens against Latin, Cyrillic, and Greek Unicode pools plus punycode (`xn--`) detection.
+- **Cyrillic URL Detection**: Scans extracted URL hostnames for Cyrillic characters (`[\u0400-\u04FF]`).
+- **URL & Zero-width Obfuscation**: Scans for embedded zero-width characters (`\u200C`, `\u200D`, `\u200B`) and obfuscated formatting.
+- **Brand Intelligence**: Matches extracted domain roots against protected brand lists using substring checks, Levenshtein similarity, and suspicious TLDs.
 
-### 7. Machine Learning, Storage, & XAI (`src/models/`, `src/features/`)
+### 8. Machine Learning, Storage, & XAI (`src/models/`, `src/features/`)
 
-- **Deep Learning & Vector Search**: `DeepLearningModel` backed by HuggingFace Transformers, with ChromaDB semantic similarity.
-- **Ensemble Structure**: `scikit-learn` stack combining MNB, calibrated SVM, Logistic Regression, Random Forest, and Gradient Boosting.
-- **XAI via SHAP**: Integrates `shap.LinearExplainer` for per-token feature importance.
-- **Continuous Tuning**: `retrain_scheduler.py` monitors the feedback table and triggers automated model promotion.
+- **Deep Learning & Vector Search**: `DeepLearningModel` backed by HuggingFace Transformers (optional), with ChromaDB semantic similarity.
+- **Ensemble Structure**: `scikit-learn` pipeline combining MNB, calibrated SVM, Logistic Regression, Random Forest, HistGradientBoosting, and LightGBM.
+- **XAI via SHAP**: Integrates `shap.LinearExplainer`, `shap.TreeExplainer`, and `MultinomialNB` log-probability feature attribution.
+- **Continuous Tuning**: `retrain_scheduler.py` monitors the `Feedback` database table via `AdaptiveLearner` watermarked IDs and triggers automated retraining.
 
-### 8. Config Governance (`config/config.yaml`)
+### 9. Config Governance (`config/config.yaml`)
 
 Risk thresholds, model tuning parameters, security flag weights, and compliance retention windows are completely decoupled from runtime code.
 

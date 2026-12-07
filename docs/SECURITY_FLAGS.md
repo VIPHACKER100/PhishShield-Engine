@@ -25,7 +25,7 @@ This document explains each of the 10 primary security flags the engine looks fo
 **What it is:** Attackers frequently impersonate high-value targets (banks, e-commerce, cloud providers) to steal credentials.
 
 - **Example:** Supposed emails from `Amazon Support` linking to `amazn-security-update.com`.
-- **How we detect it:** The `brand_spoof_detector.py` engine utilizes a Levenshtein distance algorithm to fuzzy-match extracted domains against our internal global `target_brands` list in `config.yaml`.
+- **How we detect it:** The `brand_spoof_detector.py` engine strips multi-part TLDs (`co.uk`, `com.au`, etc.) and evaluates exact brand embedding, Levenshtein similarity, and high-risk TLDs against our protected `target_brands` list.
 
 ## 4. IP-Based URLs (`ip_url`)
 
@@ -74,7 +74,7 @@ This document explains each of the 10 primary security flags the engine looks fo
 **What it is:** Specific targeting of homograph attacks where Cyrillic characters are embedded directly into raw URLs to deceive users.
 
 - **Example:** `https://вася.com`
-- **How we detect it:** The URL checker uses regular expressions (`[\u0400-\u04FF]`) to explicitly flag any extracted URL containing characters from the Cyrillic Unicode block (`url_features.py`).
+- **How we detect it:** The URL checker uses regular expressions (`[\u0400-\u04FF]`) to flag any extracted URL hostname containing characters from the Cyrillic Unicode block (`url_features.py`).
 
 ---
 

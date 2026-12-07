@@ -191,15 +191,12 @@ class TestGitignoreCoverage:
 
 
 class TestKafkaConsumerEnvConfig:
-    """EmailStreamConsumer must read broker URL and topic from environment."""
+    """Real EmailStreamConsumer must read broker URL, topic, and group_id from env."""
 
     def _build_consumer(self, broker_url=None, topic=None, env_vars=None):
-        """Instantiate a minimal consumer-like object using only the env logic,
-        without importing the full consumer module (avoids transformers dep)."""
         import os
-
-        _DEFAULT_BROKER = "localhost:9092"
-        _DEFAULT_TOPIC = "email_ingest"
+        from unittest.mock import patch
+        from src.stream.consumer import EmailStreamConsumer
 
         saved = {}
         for key, val in (env_vars or {}).items():
@@ -209,37 +206,43 @@ class TestKafkaConsumerEnvConfig:
             else:
                 os.environ[key] = val
         try:
-            resolved_broker = broker_url or os.environ.get(
-                "KAFKA_BROKER_URL", _DEFAULT_BROKER
-            )
-            resolved_topic = topic or os.environ.get("KAFKA_TOPIC", _DEFAULT_TOPIC)
+            with patch(
+                "src.stream.consumer.vault.get",
+                side_effect=lambda k, d="": os.environ.get(k, d),
+            ):
+                consumer = EmailStreamConsumer(broker_url=broker_url, topic=topic)
+            return consumer.broker_url, consumer.topic, consumer.group_id
         finally:
             for key, original in saved.items():
                 if original is None:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = original
-        return resolved_broker, resolved_topic
 
     def test_broker_url_from_env(self):
-        broker, topic = self._build_consumer(
+        broker, topic, group_id = self._build_consumer(
             env_vars={
-                "KAFKA_BROKER_URL": "kafka.prod.example.com:9093",
+                "KAFKA_BROKER_URL": "kafka.prod.example.com:9093,kafka2.prod.example.com:9093",
                 "KAFKA_TOPIC": "prod_email_ingest",
             }
         )
-        assert broker == "kafka.prod.example.com:9093"
+        assert broker == "kafka.prod.example.com:9093,kafka2.prod.example.com:9093"
         assert topic == "prod_email_ingest"
+        assert group_id == "phishshield-consumers"
 
     def test_default_broker_used_when_env_absent(self):
-        broker, topic = self._build_consumer(
-            env_vars={"KAFKA_BROKER_URL": None, "KAFKA_TOPIC": None}
+        broker, topic, group_id = self._build_consumer(
+            env_vars={
+                "KAFKA_BROKER_URL": None,
+                "KAFKA_TOPIC": None,
+            }
         )
         assert broker == "localhost:9092"
         assert topic == "email_ingest"
+        assert group_id == "phishshield-consumers"
 
     def test_explicit_args_override_env(self):
-        broker, topic = self._build_consumer(
+        broker, topic, _ = self._build_consumer(
             broker_url="explicit:9093",
             topic="explicit_topic",
             env_vars={"KAFKA_BROKER_URL": "from-env:9092"},

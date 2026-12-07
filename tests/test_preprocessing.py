@@ -10,9 +10,13 @@ from src.preprocessing.text_cleaner import (
     remove_punctuation,
     remove_numbers,
     remove_stopwords,
+    remove_stopwords_series,
     tokenize,
     stem_tokens,
+    stem_series,
     preprocess_text,
+    vectorized_clean,
+    preprocess_dataframe,
 )
 
 
@@ -58,3 +62,45 @@ def test_preprocess_text():
 def test_preprocess_text_empty():
     result = preprocess_text("")
     assert result == ""
+
+
+def test_vectorized_clean_and_stopwords_series():
+    import pandas as pd
+
+    series = pd.Series(["FREE!! Cash 123 http://evil.com", None])
+    cleaned = vectorized_clean(series)
+    assert len(cleaned) == 2
+    assert cleaned.iloc[1] == ""
+    assert "http" not in cleaned.iloc[0]
+    assert "123" not in cleaned.iloc[0]
+
+    stripped = remove_stopwords_series(pd.Series(["this is a phishing alert"]))
+    assert "this" not in stripped.iloc[0].split()
+    assert "phishing" in stripped.iloc[0].split()
+
+
+def test_stem_series_multiprocess_pickles_cleanly():
+    import pandas as pd
+
+    series = pd.Series(["running away quickly", "clicked phishing links"])
+    res = stem_series(series, n_jobs=2)
+    assert len(res) == 2
+    assert "run" in res.iloc[0]
+    assert "click" in res.iloc[1]
+
+
+def test_preprocess_dataframe_cleans_text_column():
+    import pandas as pd
+
+    df = pd.DataFrame(
+        {
+            "text": ["Click HERE to claim prize! 123", "Monthly team meeting"],
+            "label": ["spam", "ham"],
+        }
+    )
+    out = preprocess_dataframe(df)
+    assert list(out.columns) == ["text", "label"]
+    assert len(out) == 2
+    assert "123" not in out["text"].iloc[0]
+    assert out["text"].iloc[0] == out["text"].iloc[0].lower()
+    assert set(out["label"]) == {"spam", "ham"}

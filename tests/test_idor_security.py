@@ -5,6 +5,7 @@ IDOR Security Tests — Verify strict resource ownership checks on user logs and
 import os
 import sys
 import uuid
+from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,15 +16,17 @@ os.environ.setdefault("JWT_SECRET", "test-secret-for-idor-tests-32bytes!")
 os.environ.setdefault("ENV", "dev")
 
 from src.core.database import init_db
-
-init_db()
-
 from src.api.app import app
 
-client = TestClient(app)
+
+@pytest.fixture
+def client():
+    init_db()
+    with TestClient(app) as c:
+        yield c
 
 
-def create_user_and_login(username_prefix: str):
+def create_user_and_login(client, username_prefix: str):
     u = f"{username_prefix}_{uuid.uuid4().hex[:8]}"
     pwd = "SecurePass@123"
     reg = client.post("/auth/register", json={"username": u, "password": pwd})
@@ -35,24 +38,27 @@ def create_user_and_login(username_prefix: str):
     return u, token, api_key
 
 
-def test_user_profile_me():
-    u, token, _ = create_user_and_login("me_user")
+def test_user_profile_me(client):
+    u, token, _ = create_user_and_login(client, "me_user")
     res = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert res.status_code == 200
     assert res.json()["username"] == u
 
 
-def test_idor_log_access():
+def test_idor_log_access(client):
     """User B cannot access User A's usage log."""
-    userA, tokenA, keyA = create_user_and_login("userA")
-    userB, tokenB, keyB = create_user_and_login("userB")
+    userA, tokenA, keyA = create_user_and_login(client, "userA")
+    userB, tokenB, keyB = create_user_and_login(client, "userB")
 
-    # Generate a log for User A by calling predict with User A's token
-    res = client.post(
-        "/predict/batch",
-        json={"emails": ["Phishing alert!"]},
-        headers={"Authorization": f"Bearer {tokenA}"},
-    )
+    # Generate a log for User A by calling predict with User A's token (avoid network DL calls)
+    with patch(
+        "src.models.predict._get_dl_model", side_effect=RuntimeError("offline")
+    ), patch("src.models.predict._get_vector_db", side_effect=RuntimeError("offline")):
+        res = client.post(
+            "/predict/batch",
+            json={"emails": ["Phishing alert!"]},
+            headers={"Authorization": f"Bearer {tokenA}"},
+        )
     assert res.status_code == 200
 
     # Retrieve logs for User A
@@ -78,10 +84,10 @@ def test_idor_log_access():
     ), "User B should receive 404 Not Found when requesting User A's log"
 
 
-def test_idor_feedback_access_and_deletion():
+def test_idor_feedback_access_and_deletion(client):
     """User B cannot access or delete User A's feedback."""
-    userA, tokenA, _ = create_user_and_login("fb_userA")
-    userB, tokenB, _ = create_user_and_login("fb_userB")
+    userA, tokenA, _ = create_user_and_login(client, "fb_userA")
+    userB, tokenB, _ = create_user_and_login(client, "fb_userB")
 
     # User A submits feedback
     fb_res = client.post(

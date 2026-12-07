@@ -103,119 +103,100 @@ class TestBatchSizeCap:
 
 
 # ---------------------------------------------------------------------------
-# Bot User-Agent Blacklist Logic (unit test of detection logic)
+# Bot User-Agent Blacklist & Middleware Integration Tests (real FastAPI app)
 # ---------------------------------------------------------------------------
 
-_BOT_USER_AGENTS = {
-    "sqlmap",
-    "nikto",
-    "nmap",
-    "masscan",
-    "gocurl",
-    "bytespider",
-    "zgrab",
-    "libwww-perl",
-    "python-urllib",
-    "dirbuster",
-    "w3af",
-    "acunetix",
-    "nessus",
-    "openvas",
-}
 
+@pytest.fixture
+def client():
+    from fastapi.testclient import TestClient
+    from src.api.app import app
 
-def _is_blacklisted_ua(user_agent: str) -> bool:
-    """Mirror of app.py bot detection logic."""
-    ua_lower = user_agent.lower()
-    return any(bot in ua_lower for bot in _BOT_USER_AGENTS)
+    with TestClient(app) as c:
+        yield c
 
 
 class TestBotUserAgentBlacklist:
-    """Verify the bot User-Agent detection logic correctly classifies agents."""
+    """Verify the real anti-bot middleware blocks malicious scanners and allows legitimate traffic."""
 
-    def test_sqlmap_detected(self):
-        assert _is_blacklisted_ua("sqlmap/1.5.2#stable (http://sqlmap.org)") is True
-
-    def test_nikto_detected(self):
-        assert _is_blacklisted_ua("Mozilla/5.0 Nikto/2.1.6") is True
-
-    def test_nmap_detected(self):
-        assert _is_blacklisted_ua("Nmap Scripting Engine") is True
-
-    def test_masscan_detected(self):
-        assert _is_blacklisted_ua("masscan/1.0 teh internets") is True
-
-    def test_bytespider_detected(self):
-        assert _is_blacklisted_ua("Bytespider; spider-feedback@bytedance.com") is True
-
-    def test_zgrab_detected(self):
-        assert _is_blacklisted_ua("zgrab/0.x") is True
-
-    def test_python_urllib_detected(self):
-        assert _is_blacklisted_ua("python-urllib/3.9") is True
-
-    def test_dirbuster_detected(self):
-        assert _is_blacklisted_ua("DirBuster-1.0") is True
-
-    def test_legitimate_chrome_allowed(self):
-        assert (
-            _is_blacklisted_ua(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            )
-            is False
+    def test_sqlmap_blocked(self, client):
+        res = client.post(
+            "/analyze-security",
+            json={"text": "hello"},
+            headers={"User-Agent": "sqlmap/1.5.2#stable (http://sqlmap.org)"},
         )
+        assert res.status_code == 403
 
-    def test_legitimate_api_client_allowed(self):
-        assert _is_blacklisted_ua("PhishShieldClient/1.0") is False
+    def test_nikto_blocked(self, client):
+        res = client.post(
+            "/analyze-security",
+            json={"text": "hello"},
+            headers={"User-Agent": "Mozilla/5.0 Nikto/2.1.6"},
+        )
+        assert res.status_code == 403
 
-    def test_curl_legit_allowed(self):
-        assert _is_blacklisted_ua("curl/7.64.1") is False
+    def test_nmap_blocked(self, client):
+        res = client.post(
+            "/analyze-security",
+            json={"text": "hello"},
+            headers={"User-Agent": "Nmap Scripting Engine"},
+        )
+        assert res.status_code == 403
 
-    def test_postman_allowed(self):
-        assert _is_blacklisted_ua("PostmanRuntime/7.36.0") is False
+    def test_bytespider_blocked(self, client):
+        res = client.post(
+            "/analyze-security",
+            json={"text": "hello"},
+            headers={"User-Agent": "Bytespider; spider-feedback@bytedance.com"},
+        )
+        assert res.status_code == 403
 
-    def test_empty_ua_not_blacklisted_separately(self):
-        # Empty UA is handled by a separate check in middleware, not the blacklist
-        assert _is_blacklisted_ua("") is False
+    def test_python_urllib_blocked(self, client):
+        res = client.post(
+            "/analyze-security",
+            json={"text": "hello"},
+            headers={"User-Agent": "python-urllib/3.9"},
+        )
+        assert res.status_code == 403
 
+    def test_empty_ua_blocked_on_api_routes(self, client):
+        res = client.post(
+            "/analyze-security",
+            json={"text": "hello"},
+            headers={"User-Agent": ""},
+        )
+        assert res.status_code == 403
+        assert "User-Agent" in res.json()["detail"]
 
-# ---------------------------------------------------------------------------
-# Middleware Path Matching Logic
-# ---------------------------------------------------------------------------
+    def test_legitimate_chrome_allowed(self, client):
+        res = client.post(
+            "/analyze-security",
+            json={"text": "Meeting tomorrow at 10am."},
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+            },
+        )
+        assert res.status_code == 200
 
 
 class TestApiPathMatching:
-    """Anti-bot middleware applies to specific API path prefixes only."""
+    """Anti-bot middleware applies honeypot header & empty-UA traps appropriately."""
 
-    API_PREFIXES = (
-        "/predict",
-        "/auth/",
-        "/analyze-security",
-        "/export-report",
-        "/feedback",
-    )
+    def test_honeypot_header_trap_blocked(self, client):
+        res = client.post(
+            "/analyze-security",
+            json={"text": "hello"},
+            headers={"User-Agent": "Chrome/131.0", "X-Honeypot-Trap": "1"},
+        )
+        assert res.status_code == 403
 
-    def _is_api_path(self, path: str) -> bool:
-        return any(path.lower().startswith(prefix) for prefix in self.API_PREFIXES)
+    def test_health_allowed_without_user_agent(self, client):
+        res = client.get("/health", headers={"User-Agent": ""})
+        assert res.status_code == 200
 
-    def test_predict_is_api_path(self):
-        assert self._is_api_path("/predict") is True
-
-    def test_auth_is_api_path(self):
-        assert self._is_api_path("/auth/login") is True
-
-    def test_analyze_security_is_api_path(self):
-        assert self._is_api_path("/analyze-security") is True
-
-    def test_feedback_is_api_path(self):
-        assert self._is_api_path("/feedback") is True
-
-    def test_health_not_api_path(self):
-        assert self._is_api_path("/health") is False
-
-    def test_metrics_not_api_path(self):
-        assert self._is_api_path("/metrics") is False
-
-    def test_home_not_api_path(self):
-        assert self._is_api_path("/") is False
+    def test_home_allowed_without_user_agent(self, client):
+        res = client.get("/", headers={"User-Agent": ""})
+        assert res.status_code == 200
