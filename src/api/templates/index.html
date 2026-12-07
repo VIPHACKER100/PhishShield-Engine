@@ -1,391 +1,684 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-radius="soft">
 
 <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="description"
-        content="PhishShield Engine — AI-powered email security and threat intelligence platform." />
-    <title>PhishShield Engine | AI Email Security</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
+        content="PhishShield Engine — Email phishing classification, forensic URL inspection, and mail header verification." />
+    <meta name="theme-color" content="#0f0f0f" />
+    <title>PhishShield Engine | Email Security Classifier</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+        href="https://fonts.googleapis.com/css2?family=Funnel+Display:wght@400;500;600&family=Funnel+Sans:wght@400;500;600&family=DM+Mono:wght@400;500&display=swap"
         rel="stylesheet" />
     <style>
         *,
         *::before,
         *::after {
             box-sizing: border-box;
-            margin: 0;
-            padding: 0;
         }
 
         :root {
-            --bg: #0b0f19;
-            --surface: #131825;
-            --surface-hover: #1a2035;
-            --border: rgba(255, 255, 255, 0.06);
-            --text: #e2e8f0;
-            --text-muted: #8892a4;
-            --accent: #6366f1;
-            --accent-glow: rgba(99, 102, 241, 0.25);
-            --green: #22c55e;
-            --red: #ef4444;
-            --orange: #f59e0b;
-            --radius: 16px;
+            --p-bg: #0f0f0f;
+            --p-surface: #181818;
+            --p-surface-raised: #222222;
+            --p-hairline: rgba(255, 255, 255, 0.09);
+            --p-hairline-strong: rgba(255, 255, 255, 0.16);
+            --p-ink: #ffffff;
+            --p-secondary: #b3b3b3;
+            --p-muted: #8a8a8a;
+            --p-accent: #dafa9c;
+            --p-accent-hover: #e5ffad;
+            --p-accent-ink: #0f0f0f;
+            --p-positive: #4cc38a;
+            --p-warning: #e5b84b;
+            --p-danger: #e5484d;
+            --font-display: "Funnel Display", system-ui, sans-serif;
+            --font-text: "Funnel Sans", system-ui, sans-serif;
+            --font-mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+            --r-lg: 16px;
+            --r-md: 10px;
+            --r-sm: 6px;
+            --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+            color-scheme: dark;
+        }
+
+        html,
+        body {
+            margin: 0;
+            padding: 0;
+            background: var(--p-bg);
+            color: var(--p-ink);
+            font-family: var(--font-text);
+            font-size: 16px;
+            line-height: 1.5;
+            -webkit-font-smoothing: antialiased;
         }
 
         body {
-            font-family: 'Inter', system-ui, sans-serif;
-            background: var(--bg);
-            color: var(--text);
-            min-height: 100vh;
+            min-height: 100svh;
             display: flex;
             flex-direction: column;
-            align-items: center;
-            padding: 2rem 1rem;
         }
 
-        /* ---- Header ---- */
-        .header {
-            text-align: center;
-            margin-bottom: 2.5rem;
-        }
-
-        .header h1 {
-            font-size: 2.2rem;
-            font-weight: 700;
-            background: linear-gradient(135deg, #6366f1, #a78bfa, #6366f1);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-            animation: shimmer 3s ease-in-out infinite;
-            background-size: 200% auto;
-        }
-
-        @keyframes shimmer {
-
-            0%,
-            100% {
-                background-position: 0% center;
-            }
-
-            50% {
-                background-position: 100% center;
-            }
-        }
-
-        .header p {
-            color: var(--text-muted);
-            margin-top: .5rem;
-            font-size: .95rem;
-        }
-
-        /* ---- Card ---- */
-        .card {
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: var(--radius);
-            padding: 2rem;
-            width: 100%;
-            max-width: 680px;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, .35);
-            backdrop-filter: blur(12px);
-        }
-
-        .card+.card {
-            margin-top: 1.5rem;
-        }
-
-        /* ---- Textarea ---- */
-        label {
-            display: block;
+        .skip-link {
+            position: absolute;
+            left: 24px;
+            top: -100px;
+            z-index: 50;
+            background: var(--p-accent);
+            color: var(--p-accent-ink);
             font-weight: 500;
-            margin-bottom: .5rem;
-            font-size: .9rem;
+            font-size: 0.875rem;
+            padding: 10px 16px;
+            border-radius: var(--r-sm);
+            text-decoration: none;
         }
 
-        textarea {
+        .skip-link:focus {
+            top: 12px;
+        }
+
+        .wrap {
             width: 100%;
-            min-height: 160px;
-            background: var(--bg);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            color: var(--text);
-            padding: 1rem;
-            font-family: inherit;
-            font-size: .95rem;
-            resize: vertical;
-            transition: border-color .2s;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding-inline: 24px;
         }
 
-        textarea:focus {
-            outline: none;
-            border-color: var(--accent);
-            box-shadow: 0 0 0 3px var(--accent-glow);
+        /* ---- Top Bar ---- */
+        .site-header {
+            border-bottom: 1px solid var(--p-hairline);
+            background: var(--p-bg);
         }
 
-        /* ---- Model select ---- */
-        .controls {
+        .site-header__inner {
+            min-height: 68px;
             display: flex;
-            gap: 1rem;
-            margin-top: 1rem;
+            align-items: center;
+            justify-content: space-between;
+            gap: 24px;
             flex-wrap: wrap;
         }
 
-        select {
-            flex: 1;
-            min-width: 140px;
-            background: var(--bg);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            color: var(--text);
-            padding: .65rem 1rem;
-            font-family: inherit;
-            font-size: .9rem;
+        .brand {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            color: var(--p-ink);
+            text-decoration: none;
+            font-family: var(--font-display);
+            font-size: 1.0625rem;
+            font-weight: 500;
+            letter-spacing: -0.02em;
         }
 
-        select:focus {
-            outline: none;
-            border-color: var(--accent);
+        .brand__mark {
+            width: 28px;
+            height: 28px;
+            border-radius: var(--r-sm);
+            background: var(--p-surface-raised);
+            border: 1px solid var(--p-hairline-strong);
+            color: var(--p-accent);
+            display: grid;
+            place-items: center;
+            flex-shrink: 0;
         }
 
-        /* ---- Button ---- */
-        .btn {
-            flex: 1;
-            min-width: 140px;
-            padding: .7rem 1.5rem;
-            border: none;
-            border-radius: 10px;
-            font-family: inherit;
-            font-size: .95rem;
-            font-weight: 600;
-            cursor: pointer;
-            transition: all .2s;
+        .nav {
             display: flex;
             align-items: center;
+            gap: 8px;
+        }
+
+        .nav a {
+            color: var(--p-secondary);
+            text-decoration: none;
+            font-size: 0.9375rem;
+            font-weight: 500;
+            min-height: 44px;
+            padding: 0 14px;
+            border-radius: var(--r-md);
+            display: inline-flex;
+            align-items: center;
+            border: 1px solid transparent;
+            transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out),
+                border-color 150ms var(--ease-out);
+        }
+
+        .nav a:hover {
+            color: var(--p-ink);
+            background: var(--p-surface);
+        }
+
+        .nav a[aria-current="page"] {
+            color: var(--p-ink);
+            background: var(--p-surface);
+            border-color: var(--p-hairline);
+        }
+
+        /* ---- Main Workspace ---- */
+        .main-shell {
+            flex: 1;
+            padding-block: 40px 48px;
+        }
+
+        .page-intro {
+            display: flex;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 24px;
+            flex-wrap: wrap;
+            margin-bottom: 32px;
+        }
+
+        .page-intro h1 {
+            margin: 0;
+            font-family: var(--font-display);
+            font-size: clamp(1.75rem, 2.2vw + 1rem, 2.375rem);
+            font-weight: 500;
+            letter-spacing: -0.03em;
+            line-height: 1.1;
+            color: var(--p-ink);
+        }
+
+        .page-intro__sub {
+            margin: 8px 0 0;
+            color: var(--p-secondary);
+            font-size: 0.9375rem;
+            max-width: 58ch;
+        }
+
+        .page-intro__meta {
+            font-family: var(--font-mono);
+            font-size: 0.8125rem;
+            color: var(--p-muted);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .workspace {
+            display: grid;
+            grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.95fr);
+            gap: 24px;
+            align-items: start;
+        }
+
+        .panel {
+            background: var(--p-surface);
+            border: 1px solid var(--p-hairline);
+            border-radius: var(--r-lg);
+            padding: 24px;
+        }
+
+        .panel__head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+
+        .panel__title {
+            margin: 0;
+            font-family: var(--font-display);
+            font-size: 1.0625rem;
+            font-weight: 500;
+            letter-spacing: -0.01em;
+            color: var(--p-ink);
+        }
+
+        .panel__hint {
+            font-family: var(--font-mono);
+            font-size: 0.75rem;
+            color: var(--p-muted);
+        }
+
+        /* ---- Form Controls ---- */
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .field + .field {
+            margin-top: 16px;
+        }
+
+        label {
+            font-size: 0.875rem;
+            font-weight: 500;
+            color: var(--p-secondary);
+        }
+
+        textarea,
+        select {
+            width: 100%;
+            background: var(--p-bg);
+            border: 1px solid var(--p-hairline-strong);
+            border-radius: var(--r-md);
+            color: var(--p-ink);
+            font-size: 1rem;
+            font-family: var(--font-text);
+            transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+        }
+
+        textarea {
+            min-height: 220px;
+            padding: 14px 16px;
+            line-height: 1.55;
+            resize: vertical;
+        }
+
+        .textarea--headers {
+            min-height: 96px;
+            font-family: var(--font-mono);
+            font-size: 0.8125rem;
+            line-height: 1.5;
+        }
+
+        select {
+            min-height: 44px;
+            padding: 10px 14px;
+        }
+
+        textarea::placeholder {
+            color: var(--p-muted);
+        }
+
+        .disclosure-row {
+            margin-top: 16px;
+        }
+
+        .header-drawer {
+            margin-top: 12px;
+        }
+
+        .header-drawer[hidden] {
+            display: none;
+        }
+
+        .controls {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            gap: 12px;
+            margin-top: 20px;
+            align-items: end;
+        }
+
+        .btn {
+            min-height: 44px;
+            padding: 10px 20px;
+            border-radius: var(--r-md);
+            font-family: var(--font-text);
+            font-size: 0.9375rem;
+            font-weight: 500;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
             justify-content: center;
-            gap: .5rem;
+            gap: 8px;
+            border: 1px solid transparent;
+            transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out),
+                color 150ms var(--ease-out), transform 120ms var(--ease-out);
         }
 
-        .btn-primary {
-            background: linear-gradient(135deg, #6366f1, #818cf8);
-            color: #fff;
-        }
-
-        .btn-primary:hover {
-            transform: translateY(-1px);
-            box-shadow: 0 4px 18px var(--accent-glow);
-        }
-
-        .btn-primary:active {
-            transform: translateY(0);
+        .btn:active:not(:disabled) {
+            transform: scale(0.98);
         }
 
         .btn:disabled {
-            opacity: .5;
+            opacity: 0.55;
             cursor: not-allowed;
-            transform: none;
+        }
+
+        .btn-primary {
+            background: var(--p-accent);
+            color: var(--p-accent-ink);
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            background: var(--p-accent-hover);
+        }
+
+        .btn-secondary {
+            background: var(--p-surface-raised);
+            color: var(--p-secondary);
+            border-color: var(--p-hairline-strong);
+            font-size: 0.875rem;
+            padding: 8px 14px;
+        }
+
+        .btn-secondary:hover:not(:disabled) {
+            color: var(--p-ink);
+            border-color: rgba(255, 255, 255, 0.28);
         }
 
         .btn-sm {
-            padding: .4rem .9rem;
-            font-size: .8rem;
-            min-width: auto;
-            border-radius: 8px;
-            border: 1px solid var(--border);
-            background: var(--surface-hover);
-            color: var(--text-muted);
-        }
-
-        .btn-sm:hover {
-            color: var(--text);
-            border-color: var(--accent);
+            min-height: 44px;
+            padding: 8px 14px;
+            font-size: 0.875rem;
         }
 
         .btn-sm.success {
-            border-color: var(--green);
-            color: var(--green);
+            color: var(--p-positive);
+            border-color: rgba(76, 195, 138, 0.35);
+            background: rgba(76, 195, 138, 0.08);
+        }
+
+        .btn-sm.success:hover:not(:disabled) {
+            border-color: var(--p-positive);
+            background: rgba(76, 195, 138, 0.14);
         }
 
         .btn-sm.danger {
-            border-color: var(--red);
-            color: var(--red);
+            color: var(--p-danger);
+            border-color: rgba(229, 72, 77, 0.35);
+            background: rgba(229, 72, 77, 0.08);
         }
 
-        /* ---- Result ---- */
-        .result-container {
-            margin-top: 1.5rem;
-            overflow: hidden;
-            max-height: 0;
-            opacity: 0;
-            transition: max-height .4s ease, opacity .3s ease;
+        .btn-sm.danger:hover:not(:disabled) {
+            border-color: var(--p-danger);
+            background: rgba(229, 72, 77, 0.14);
         }
 
-        .result-container.show {
-            max-height: 2500px;
-            opacity: 1;
-            overflow: visible;
+        :where(a, button, textarea, select):focus-visible {
+            outline: 2px solid var(--p-accent);
+            outline-offset: 2px;
         }
 
-        .result-box {
-            padding: 1.5rem;
-            border-radius: 12px;
-            text-align: center;
-            position: relative;
+        .error-msg {
+            margin-top: 16px;
+            padding: 12px 14px;
+            border-radius: var(--r-md);
+            border: 1px solid rgba(229, 72, 77, 0.45);
+            background: rgba(229, 72, 77, 0.1);
+            color: #ffb4b6;
+            font-size: 0.875rem;
+            display: none;
+            align-items: center;
+            gap: 8px;
         }
 
-        .result-box.spam {
-            background: rgba(239, 68, 68, .08);
-            border: 1px solid rgba(239, 68, 68, .25);
+        .error-msg.show {
+            display: flex;
         }
 
-        .result-box.ham {
-            background: rgba(34, 197, 94, .08);
-            border: 1px solid rgba(34, 197, 94, .25);
+        /* ---- Verdict & Security Dossier ---- */
+        .verdict-banner {
+            padding: 16px;
+            border-radius: var(--r-md);
+            border: 1px solid var(--p-hairline);
+            background: var(--p-bg);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .verdict-banner.spam {
+            border-color: rgba(229, 72, 77, 0.42);
+            background: rgba(229, 72, 77, 0.08);
+        }
+
+        .verdict-banner.ham {
+            border-color: rgba(76, 195, 138, 0.38);
+            background: rgba(76, 195, 138, 0.08);
+        }
+
+        .verdict-state {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .verdict-icon {
+            color: var(--p-muted);
+            display: grid;
+            place-items: center;
+        }
+
+        .verdict-banner.spam .verdict-icon,
+        .verdict-banner.spam .result-label {
+            color: var(--p-danger);
+        }
+
+        .verdict-banner.ham .verdict-icon,
+        .verdict-banner.ham .result-label {
+            color: var(--p-positive);
         }
 
         .result-label {
-            font-size: 1.6rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 2px;
-        }
-
-        .result-box.spam .result-label {
-            color: var(--red);
-        }
-
-        .result-box.ham .result-label {
-            color: var(--green);
+            font-family: var(--font-display);
+            font-size: 1.25rem;
+            font-weight: 500;
+            letter-spacing: -0.02em;
+            color: var(--p-ink);
         }
 
         .result-meta {
-            color: var(--text-muted);
-            margin-top: .5rem;
-            font-size: .85rem;
-        }
-
-        /* ---- Security Scan Panel ---- */
-        .security-panel {
-            margin-top: 1.5rem;
-            padding: 1.5rem;
-            background: rgba(255, 255, 255, 0.02);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            text-align: left;
-        }
-
-        .security-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 1rem;
-        }
-
-        .security-title {
-            font-size: 1rem;
-            font-weight: 600;
-            color: var(--text);
+            color: var(--p-muted);
+            font-family: var(--font-mono);
+            font-size: 0.75rem;
+            font-variant-numeric: tabular-nums;
+            margin-top: 2px;
         }
 
         .risk-badge {
-            padding: .2rem .6rem;
-            border-radius: 6px;
-            font-size: .75rem;
-            font-weight: 700;
+            font-family: var(--font-mono);
+            font-size: 0.8125rem;
+            font-weight: 500;
+            font-variant-numeric: tabular-nums;
+            padding: 6px 10px;
+            border-radius: var(--r-sm);
+            border: 1px solid var(--p-hairline);
+            background: var(--p-surface);
+            color: var(--p-secondary);
         }
 
         .risk-low {
-            background: rgba(34, 197, 94, .15);
-            color: var(--green);
+            color: var(--p-positive);
+            border-color: rgba(76, 195, 138, 0.35);
+            background: rgba(76, 195, 138, 0.1);
         }
 
         .risk-suspicious {
-            background: rgba(245, 158, 11, .15);
-            color: var(--orange);
+            color: var(--p-warning);
+            border-color: rgba(229, 184, 75, 0.4);
+            background: rgba(229, 184, 75, 0.1);
         }
 
         .risk-high {
-            background: rgba(239, 68, 68, .15);
-            color: var(--red);
+            color: var(--p-danger);
+            border-color: rgba(229, 72, 77, 0.45);
+            background: rgba(229, 72, 77, 0.12);
+        }
+
+        .telemetry-block {
+            margin-top: 20px;
+        }
+
+        .telemetry-block__label {
+            margin: 0 0 12px;
+            font-size: 0.8125rem;
+            font-weight: 500;
+            color: var(--p-secondary);
         }
 
         .security-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-            gap: .75rem;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
         }
 
         .security-item {
             display: flex;
             align-items: center;
-            gap: .5rem;
-            font-size: .8rem;
-            color: var(--text-muted);
+            gap: 8px;
+            min-height: 36px;
+            padding: 6px 10px;
+            border-radius: var(--r-sm);
+            border: 1px solid var(--p-hairline);
+            background: var(--p-bg);
+            font-size: 0.8125rem;
+            color: var(--p-muted);
         }
 
         .security-item.active {
-            color: var(--text);
+            color: var(--p-ink);
+            border-color: rgba(218, 250, 156, 0.4);
+            background: var(--p-surface-raised);
+        }
+
+        .security-item.active.is-danger {
+            border-color: rgba(229, 72, 77, 0.45);
+            background: rgba(229, 72, 77, 0.1);
         }
 
         .dot {
             width: 8px;
             height: 8px;
             border-radius: 50%;
-            background: var(--border);
+            background: #404040;
+            flex-shrink: 0;
         }
 
         .dot.active {
-            background: var(--accent);
-            box-shadow: 0 0 8px var(--accent);
+            background: var(--p-accent);
         }
 
         .dot.active.danger {
-            background: var(--red);
-            box-shadow: 0 0 8px var(--red);
+            background: var(--p-danger);
+        }
+
+        .explanation-box {
+            margin-top: 16px;
+            padding: 14px 16px;
+            border-radius: var(--r-md);
+            border-left: 2px solid var(--p-accent);
+            background: var(--p-bg);
+        }
+
+        .explanation-box h3 {
+            margin: 0 0 4px;
+            font-size: 0.8125rem;
+            font-weight: 500;
+            color: var(--p-accent);
+        }
+
+        .explanation-box p {
+            margin: 0;
+            font-size: 0.875rem;
+            color: var(--p-secondary);
+            line-height: 1.5;
         }
 
         .threat-list {
-            margin-top: 1rem;
-            border-top: 1px solid var(--border);
-            padding-top: .75rem;
+            margin-top: 16px;
+            padding-top: 16px;
+            border-top: 1px solid var(--p-hairline);
         }
 
-        .threat-list h4 {
-            font-size: .8rem;
-            color: var(--text-muted);
-            margin-bottom: .4rem;
+        .threat-list h3 {
+            margin: 0 0 8px;
+            font-size: 0.8125rem;
+            font-weight: 500;
+            color: var(--p-secondary);
         }
 
         .threat-list ul {
+            margin: 0;
+            padding: 0;
             list-style: none;
-            font-size: .8rem;
-            color: var(--red);
-            opacity: 0.9;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
         }
 
         .threat-list li {
-            margin-bottom: .2rem;
             display: flex;
-            align-items: center;
-            gap: .4rem;
+            align-items: flex-start;
+            gap: 8px;
+            font-size: 0.8125rem;
+            color: #ffb4b6;
         }
 
-        .threat-list li::before {
-            content: '⚠️';
-            font-size: .7rem;
+        .threat-list li svg {
+            flex-shrink: 0;
+            margin-top: 2px;
+            color: var(--p-danger);
+        }
+
+        .forensic-section {
+            margin-top: 16px;
+            padding-top: 16px;
+            border-top: 1px solid var(--p-hairline);
+        }
+
+        .forensic-drawer {
+            margin-top: 12px;
+            padding: 14px;
+            border-radius: var(--r-md);
+            background: var(--p-bg);
+            border: 1px solid var(--p-hairline);
+        }
+
+        .forensic-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            font-size: 0.8125rem;
+        }
+
+        .forensic-card__title {
+            font-family: var(--font-mono);
+            font-size: 0.75rem;
+            color: var(--p-muted);
+            margin-bottom: 4px;
+        }
+
+        .forensic-card__body {
+            color: var(--p-secondary);
+            font-variant-numeric: tabular-nums;
+            line-height: 1.45;
+        }
+
+        .forensic-card--wide {
+            grid-column: 1 / -1;
+            padding-top: 8px;
+            border-top: 1px solid var(--p-hairline);
+        }
+
+        .feedback-section {
+            margin-top: 16px;
+            padding-top: 16px;
+            border-top: 1px solid var(--p-hairline);
         }
 
         .feedback-row {
             display: flex;
-            justify-content: center;
-            gap: .75rem;
-            margin-top: 1rem;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        .feedback-row__prompt {
+            font-size: 0.8125rem;
+            color: var(--p-secondary);
+        }
+
+        .feedback-row__actions {
+            display: flex;
+            gap: 8px;
         }
 
         .feedback-msg {
-            color: var(--accent);
-            font-size: .8rem;
-            margin-top: .5rem;
+            margin-top: 8px;
+            font-size: 0.8125rem;
+            color: var(--p-accent);
             display: none;
         }
 
@@ -393,14 +686,23 @@
             display: block;
         }
 
+        .result-container {
+            opacity: 1;
+            transition: opacity 220ms var(--ease-out);
+        }
+
+        .result-container.is-updating {
+            opacity: 0.6;
+        }
+
         /* ---- Spinner ---- */
         .spinner {
-            width: 20px;
-            height: 20px;
-            border: 2px solid rgba(255, 255, 255, .2);
-            border-top-color: #fff;
+            width: 16px;
+            height: 16px;
+            border: 2px solid rgba(15, 15, 15, 0.25);
+            border-top-color: var(--p-accent-ink);
             border-radius: 50%;
-            animation: spin .6s linear infinite;
+            animation: spin 650ms linear infinite;
         }
 
         @keyframes spin {
@@ -409,401 +711,526 @@
             }
         }
 
-        /* ---- Nav ---- */
-        .nav {
-            display: flex;
-            gap: 1rem;
-            margin-bottom: 2rem;
-        }
-
-        .nav a {
-            color: var(--text-muted);
-            text-decoration: none;
-            font-size: .9rem;
-            padding: .4rem .8rem;
-            border-radius: 8px;
-            transition: all .2s;
-        }
-
-        .nav a:hover,
-        .nav a.active {
-            color: var(--text);
-            background: var(--surface-hover);
-        }
-
         /* ---- Footer ---- */
-        .footer {
-            margin-top: 3rem;
-            color: var(--text-muted);
-            font-size: .8rem;
-            text-align: center;
-            max-width: 500px;
-            line-height: 1.5;
+        .site-footer {
+            border-top: 1px solid var(--p-hairline);
+            padding-block: 20px;
+            color: var(--p-muted);
+            font-size: 0.8125rem;
         }
 
-        .footer a {
-            color: var(--accent);
+        .site-footer__inner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .site-footer a {
+            color: var(--p-secondary);
             text-decoration: none;
         }
 
-        /* ---- Error ---- */
-        .error-msg {
-            color: var(--red);
-            margin-top: 1rem;
-            font-size: .9rem;
-            display: none;
+        .site-footer a:hover {
+            color: var(--p-ink);
+            text-decoration: underline;
         }
 
-        .error-msg.show {
-            display: block;
+        @media (max-width: 900px) {
+            .workspace {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 560px) {
+            .controls {
+                grid-template-columns: 1fr;
+            }
+
+            .security-grid,
+            .forensic-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            *,
+            *::before,
+            *::after {
+                animation-duration: 1ms !important;
+                transition-duration: 1ms !important;
+            }
+        }
+
+        @media (forced-colors: active) {
+            .panel,
+            .verdict-banner,
+            .security-item,
+            .btn {
+                border: 1px solid CanvasText;
+            }
+
+            .btn-primary {
+                border: 2px solid Highlight;
+            }
         }
     </style>
 </head>
 
 <body>
+    <a href="#main-content" class="skip-link">Skip to content</a>
 
-    <nav class="nav">
-        <a href="/" class="active">Classifier</a>
-        <a href="/dashboard">Dashboard</a>
-        <a href="/docs">API Docs</a>
-    </nav>
+    <header class="site-header">
+        <div class="wrap site-header__inner">
+            <a href="/" class="brand">
+                <span class="brand__mark" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+                        <path d="m9 12 2 2 4-4" />
+                    </svg>
+                </span>
+                <span>PhishShield Engine</span>
+            </a>
+            <nav class="nav" aria-label="Primary">
+                <a href="/" aria-current="page">Classifier</a>
+                <a href="/dashboard">Dashboard</a>
+                <a href="/docs">API Docs</a>
+            </nav>
+        </div>
+    </header>
 
-    <div class="header">
-        <h1>🛡️ PhishShield Engine</h1>
-        <p>Advanced AI defense against Phishing, Spam, and Identity Spoofing.</p>
-    </div>
-
-    <div class="card">
-        <label for="emailText">Email Content</label>
-        <textarea id="emailText" placeholder="Paste your email text here…"></textarea>
-
-        <!-- Phase 54: Advanced Headers Input -->
-        <div style="margin-top: 10px;">
-            <button class="btn btn-sm" style="background: transparent; color: #a1a1aa; border: 1px dashed #3f3f46;"
-                onclick="document.getElementById('headerWrapper').style.display='block'; this.style.display='none'">+
-                Add Email Headers (Deep Scan)</button>
-            <div id="headerWrapper" style="display:none; margin-top: 5px;">
-                <label for="headerText" style="font-size: 0.75rem; color: var(--accent);">Raw Headers
-                    (Optional)</label>
-                <textarea id="headerText" style="height: 60px; font-family: monospace; font-size: 0.75rem;"
-                    placeholder="Paste From, Return-Path, SPF results here..."></textarea>
+    <main id="main-content" class="main-shell" tabindex="-1">
+        <div class="wrap">
+            <div class="page-intro">
+                <div>
+                    <h1>Email threat classifier</h1>
+                    <p class="page-intro__sub">Inspect message content, extracted URLs, homographs, and mail headers
+                        across ten forensic security checks.</p>
+                </div>
+                <span class="page-intro__meta">Shortcut: Ctrl+Enter to classify</span>
             </div>
-        </div>
 
-        <div class="controls">
-            <select id="modelSelect">
-                <option value="">Auto (Best Model)</option>
-                <option value="naive_bayes">Naive Bayes</option>
-                <option value="logistic_regression">Logistic Regression</option>
-                <option value="svm">SVM</option>
-                <option value="random_forest">Random Forest</option>
-                <option value="gradient_boosting">Gradient Boosting</option>
-                <option value="lgbm">LightGBM</option>
-                <option value="ensemble_voting">Ensemble (Voting)</option>
-                <option value="ensemble_stacking">Ensemble (Stacking)</option>
-                <option value="ensemble_model">Ensemble</option>
-            </select>
-            <button class="btn btn-primary" id="classifyBtn" onclick="classify()">
-                <span id="btnText">Classify</span>
-            </button>
-        </div>
-
-        <div class="error-msg" id="errorMsg"></div>
-
-        <div class="result-container" id="resultContainer">
-            <div class="result-box" id="resultBox">
-                <div class="result-label" id="resultLabel"></div>
-                <div class="result-meta" id="resultMeta"></div>
-
-                <!-- Phase 50: Security Visualization -->
-                <div class="security-panel" id="securityPanel" style="display:none">
-                    <div class="security-header">
-                        <span class="security-title">🛡️ Security Scan</span>
-                        <span id="riskBadge" class="risk-badge">RISK: 0</span>
-                    </div>
-                    <div class="security-grid" id="securityGrid">
-                        <div class="security-item" id="flag-homograph"><span class="dot"></span> Homograph</div>
-                        <div class="security-item" id="flag-script"><span class="dot"></span> Mixed Scripts</div>
-                        <div class="security-item" id="flag-url"><span class="dot"></span> Suspicious URL</div>
-                        <div class="security-item" id="flag-ip"><span class="dot"></span> IP Address Link</div>
-                        <div class="security-item" id="flag-brand"><span class="dot"></span> Brand Spoof</div>
-                        <div class="security-item" id="flag-behavior"><span class="dot"></span> Behavioral Threat</div>
-                        <div class="security-item" id="flag-header"><span class="dot"></span> Header Spoof</div>
-                        <div class="security-item" id="flag-domain"><span class="dot"></span> Domain Risk</div>
-                        <div class="security-item" id="flag-obfuscation"><span class="dot"></span> Obfuscation</div>
-                        <div class="security-item" id="flag-cyrillic"><span class="dot"></span> Cyrillic URL</div>
+            <div class="workspace">
+                <!-- Left column: Message & header inspector form -->
+                <section class="panel" aria-labelledby="inspector-heading">
+                    <div class="panel__head">
+                        <h2 id="inspector-heading" class="panel__title">Message input</h2>
+                        <span class="panel__hint">POST /predict</span>
                     </div>
 
-                    <!-- Phase 58: Explainability Summary -->
-                    <div id="explanationSection"
-                        style="display:none; margin-top:15px; padding:15px; background: rgba(0,0,0,0.2); border-left: 3px solid var(--accent); border-radius: 4px;">
-                        <h4
-                            style="margin:0 0 8px 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent);">
-                            Decision Explanation</h4>
-                        <p id="explanationText" style="margin:0; font-size: 0.9rem; line-height: 1.5; color: #d1d1eb;">
-                        </p>
+                    <form id="classifyForm" novalidate>
+                        <div class="field">
+                            <label for="emailText">Email content</label>
+                            <textarea id="emailText" name="text"
+                                placeholder="Paste subject line, body text, and links to analyze" required></textarea>
+                        </div>
+
+                        <div class="disclosure-row">
+                            <button type="button" class="btn btn-secondary" id="toggleHeadersBtn"
+                                aria-expanded="false" aria-controls="headerWrapper">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
+                                    aria-hidden="true">
+                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                    <path d="M14 2v6h6" />
+                                    <path d="M12 18v-6" />
+                                    <path d="M9 15h6" />
+                                </svg>
+                                <span>Add raw email headers</span>
+                            </button>
+                            <div id="headerWrapper" class="header-drawer field" hidden>
+                                <label for="headerText">Raw headers (optional)</label>
+                                <textarea id="headerText" name="headers" class="textarea--headers"
+                                    placeholder="From, Return-Path, Received, Authentication-Results"></textarea>
+                            </div>
+                        </div>
+
+                        <div class="controls">
+                            <div class="field">
+                                <label for="modelSelect">Classifier model</label>
+                                <select id="modelSelect" name="model">
+                                    <option value="">Auto (Best Model)</option>
+                                    <option value="naive_bayes">Naive Bayes</option>
+                                    <option value="logistic_regression">Logistic Regression</option>
+                                    <option value="svm">SVM</option>
+                                    <option value="random_forest">Random Forest</option>
+                                    <option value="gradient_boosting">Gradient Boosting</option>
+                                    <option value="lgbm">LightGBM</option>
+                                    <option value="ensemble_voting">Ensemble (Voting)</option>
+                                    <option value="ensemble_stacking">Ensemble (Stacking)</option>
+                                    <option value="ensemble_model">Ensemble</option>
+                                </select>
+                            </div>
+                            <button type="submit" class="btn btn-primary" id="classifyBtn">
+                                <span id="btnText">Classify email</span>
+                            </button>
+                        </div>
+
+                        <div class="error-msg" id="errorMsg" role="alert"></div>
+                    </form>
+                </section>
+
+                <!-- Right column: Verdict & 10-flag telemetry dossier -->
+                <section class="panel result-container" id="resultContainer" aria-labelledby="dossier-heading"
+                    aria-live="polite">
+                    <div class="panel__head">
+                        <h2 id="dossier-heading" class="panel__title">Forensic telemetry</h2>
+                        <span class="panel__hint">10 rule checks</span>
                     </div>
 
-                    <!-- Phase 63: Forensic Deep Dive -->
-                    <div id="forensicSection"
-                        style="display:none; margin-top:15px; border-top: 1px solid rgba(255,255,255,0.1); padding-top:15px;">
-                        <button class="btn btn-sm"
-                            style="width:100%; background:rgba(255,255,255,0.05); color:#a1a1aa; border:1px solid rgba(255,255,255,0.1);"
-                            onclick="toggleForensics()">🔍 Toggle Forensic Deep Dive</button>
-                        <div id="forensicDrawer"
-                            style="display:none; margin-top:15px; font-size:0.8rem; background:rgba(0,0,0,0.3); border-radius:8px; padding:15px;">
-                            <div class="security-grid" style="grid-template-columns: 1fr 1fr; gap: 15px;">
-                                <div class="forensic-card">
-                                    <div style="color:var(--accent); font-weight:bold; margin-bottom:5px;">Brand
-                                        Metrics</div>
-                                    <div id="forensic-brand">N/A</div>
-                                </div>
-                                <div class="forensic-card">
-                                    <div style="color:var(--accent); font-weight:bold; margin-bottom:5px;">Behavioral
-                                        Signals</div>
-                                    <div id="forensic-behavior">N/A</div>
-                                </div>
-                                <div class="forensic-card">
-                                    <div style="color:var(--accent); font-weight:bold; margin-bottom:5px;">System
-                                        Distribution</div>
-                                    <div id="forensic-scripts">N/A</div>
-                                </div>
-                                <div class="forensic-card" style="grid-column: span 2;">
-                                    <div style="color:var(--accent); font-weight:bold; margin-bottom:5px;">Intelligence
-                                        Feed</div>
-                                    <div id="forensic-intel">No external hits.</div>
+                    <div id="resultBox" class="verdict-banner">
+                        <div class="verdict-state">
+                            <span class="verdict-icon" id="verdictIcon" aria-hidden="true">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+                                </svg>
+                            </span>
+                            <div>
+                                <div class="result-label" id="resultLabel">Awaiting message</div>
+                                <div class="result-meta" id="resultMeta">Submit email content to inspect verdict</div>
+                            </div>
+                        </div>
+                        <span id="riskBadge" class="risk-badge">Risk score: 0</span>
+                    </div>
+
+                    <div class="telemetry-block" id="securityPanel">
+                        <p class="telemetry-block__label">Security signal status</p>
+                        <div class="security-grid" id="securityGrid">
+                            <div class="security-item" id="flag-homograph"><span class="dot"></span> Homograph</div>
+                            <div class="security-item" id="flag-script"><span class="dot"></span> Mixed scripts</div>
+                            <div class="security-item" id="flag-url"><span class="dot"></span> Suspicious URL</div>
+                            <div class="security-item" id="flag-ip"><span class="dot"></span> IP address link</div>
+                            <div class="security-item" id="flag-brand"><span class="dot"></span> Brand spoof</div>
+                            <div class="security-item" id="flag-behavior"><span class="dot"></span> Behavioral threat
+                            </div>
+                            <div class="security-item" id="flag-header"><span class="dot"></span> Header spoof</div>
+                            <div class="security-item" id="flag-domain"><span class="dot"></span> Domain risk</div>
+                            <div class="security-item" id="flag-obfuscation"><span class="dot"></span> Obfuscation</div>
+                            <div class="security-item" id="flag-cyrillic"><span class="dot"></span> Cyrillic URL</div>
+                        </div>
+
+                        <div id="explanationSection" class="explanation-box" hidden>
+                            <h3>Decision explanation</h3>
+                            <p id="explanationText"></p>
+                        </div>
+
+                        <div class="threat-list" id="threatList" hidden>
+                            <h3>Detected threats</h3>
+                            <ul id="threatItems"></ul>
+                        </div>
+
+                        <div id="forensicSection" class="forensic-section" hidden>
+                            <button type="button" class="btn btn-secondary" id="toggleForensicsBtn"
+                                aria-expanded="false" aria-controls="forensicDrawer" style="width: 100%;">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
+                                    aria-hidden="true">
+                                    <circle cx="11" cy="11" r="8" />
+                                    <path d="m21 21-4.3-4.3" />
+                                </svg>
+                                <span>Inspect forensic details</span>
+                            </button>
+                            <div id="forensicDrawer" class="forensic-drawer" hidden>
+                                <div class="forensic-grid">
+                                    <div>
+                                        <div class="forensic-card__title">Brand metrics</div>
+                                        <div class="forensic-card__body" id="forensic-brand">N/A</div>
+                                    </div>
+                                    <div>
+                                        <div class="forensic-card__title">Behavioral signals</div>
+                                        <div class="forensic-card__body" id="forensic-behavior">N/A</div>
+                                    </div>
+                                    <div>
+                                        <div class="forensic-card__title">Script distribution</div>
+                                        <div class="forensic-card__body" id="forensic-scripts">N/A</div>
+                                    </div>
+                                    <div class="forensic-card--wide">
+                                        <div class="forensic-card__title">Intelligence feed</div>
+                                        <div class="forensic-card__body" id="forensic-intel">No external hits</div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
-                    </div>
 
-                    <div class="threat-list" id="threatList" style="display:none">
-                        <h4>Detected Threats</h4>
-                        <ul id="threatItems"></ul>
+                        <div class="feedback-section" id="feedbackSection" hidden>
+                            <div class="feedback-row" id="feedbackRow">
+                                <span class="feedback-row__prompt">Verify classification for adaptive retraining</span>
+                                <div class="feedback-row__actions">
+                                    <button type="button" class="btn btn-sm success" id="correctBtn">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+                                            stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                                            stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M20 6 9 17l-5-5" />
+                                        </svg>
+                                        <span>Confirm</span>
+                                    </button>
+                                    <button type="button" class="btn btn-sm danger" id="wrongBtn">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+                                            stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                                            stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M18 6 6 18" />
+                                            <path d="m6 6 12 12" />
+                                        </svg>
+                                        <span>Incorrect</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="feedback-msg" id="feedbackMsg" role="status"></div>
+                        </div>
                     </div>
-
-                    <div class="feedback-row" id="feedbackRow">
-                        <button class="btn btn-sm success" onclick="sendFeedback(true)" id="correctBtn">&#10003;
-                            Correct</button>
-                        <button class="btn btn-sm danger" onclick="sendFeedback(false)" id="wrongBtn">&#10007;
-                            Wrong</button>
-                    </div>
-                    <div class="feedback-msg" id="feedbackMsg"></div>
-                </div>
+                </section>
             </div>
         </div>
+    </main>
 
-        <p class="footer">
-            Powered by <a href="/docs">PhishShield Engine v3.1</a> (Phase 85 Complete)<br>
-            <small>&copy; 2026 Developed by VIPHACKER100 (Aryan Ahirwar)</small>
-        </p>
+    <footer class="site-footer">
+        <div class="wrap site-footer__inner">
+            <span>PhishShield Engine v3.1 · Developed by VIPHACKER100 (Aryan Ahirwar)</span>
+            <a href="/docs">OpenAPI documentation</a>
+        </div>
+    </footer>
 
-        <script>
-            function escapeHtml(str) {
-                return String(str ?? '')
-                    .replace(/&/g, '&amp;')
-                    .replace(/</g, '&lt;')
-                    .replace(/>/g, '&gt;')
-                    .replace(/"/g, '&quot;')
-                    .replace(/'/g, '&#39;');
+    <script>
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        const verdictIcons = {
+            idle: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>',
+            spam: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+            ham: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>',
+        };
+
+        const threatIconSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+
+        async function classify() {
+            const textEl = document.getElementById('emailText');
+            const text = textEl.value.trim();
+            const model = document.getElementById('modelSelect').value || null;
+            const btn = document.getElementById('classifyBtn');
+            const btnText = document.getElementById('btnText');
+            const errorMsg = document.getElementById('errorMsg');
+            const container = document.getElementById('resultContainer');
+            const box = document.getElementById('resultBox');
+            const label = document.getElementById('resultLabel');
+            const meta = document.getElementById('resultMeta');
+            const verdictIcon = document.getElementById('verdictIcon');
+
+            errorMsg.classList.remove('show');
+            errorMsg.textContent = '';
+
+            if (!text) {
+                errorMsg.textContent = 'Enter email content before classifying';
+                errorMsg.classList.add('show');
+                textEl.focus();
+                return;
             }
 
-            async function classify() {
-                const text = document.getElementById('emailText').value.trim();
-                const model = document.getElementById('modelSelect').value || null;
-                const btn = document.getElementById('classifyBtn');
-                const btnText = document.getElementById('btnText');
-                const errorMsg = document.getElementById('errorMsg');
-                const container = document.getElementById('resultContainer');
-                const box = document.getElementById('resultBox');
-                const label = document.getElementById('resultLabel');
-                const meta = document.getElementById('resultMeta');
+            btn.disabled = true;
+            btnText.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Classifying</span>';
+            container.classList.add('is-updating');
 
-                errorMsg.classList.remove('show');
-                container.classList.remove('show');
+            try {
+                const headers = document.getElementById('headerText').value.trim();
+                const res = await fetch('/predict', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text, headers, model }),
+                });
 
-                if (!text) {
-                    errorMsg.textContent = 'Please paste some email text first.';
-                    errorMsg.classList.add('show');
-                    return;
+                if (!res.ok) {
+                    const err = await res.json();
+                    let msg = 'Prediction failed';
+                    if (typeof err.detail === 'string') msg = err.detail;
+                    else if (Array.isArray(err.detail)) msg = err.detail.map(d => `${d.loc.join('.')}: ${d.msg}`).join(' | ');
+                    throw new Error(msg);
                 }
 
-                btn.disabled = true;
-                btnText.innerHTML = '<span class="spinner"></span> Classifying…';
+                const data = await res.json();
+                window._lastResult = data;
+                window._lastText = text;
 
-                try {
-                    const headers = document.getElementById('headerText').value.trim();
-                    const res = await fetch('/predict', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            text: text,
-                            headers: headers,
-                            model: model
-                        }),
-                    });
+                const isSpam = data.prediction === 'spam';
+                box.className = 'verdict-banner ' + (isSpam ? 'spam' : 'ham');
+                verdictIcon.innerHTML = isSpam ? verdictIcons.spam : verdictIcons.ham;
+                label.textContent = isSpam ? 'Spam / Phishing' : 'Ham (Safe)';
 
-                    if (!res.ok) {
-                        const err = await res.json();
-                        let msg = 'Prediction failed';
-                        if (typeof err.detail === 'string') msg = err.detail;
-                        else if (Array.isArray(err.detail)) msg = err.detail.map(d => `${d.loc.join('.')}: ${d.msg}`).join(' | ');
-                        throw new Error(msg);
+                const rawConf = data.confidence ?? data.ml_confidence;
+                const conf = rawConf != null ? `${(rawConf * 100).toFixed(1)}% confidence` : '';
+                meta.textContent = `Model: ${data.model_used}${conf ? ' · ' + conf : ''}`;
+
+                const badge = document.getElementById('riskBadge');
+                const threats = document.getElementById('threatList');
+                const threatItems = document.getElementById('threatItems');
+
+                badge.textContent = `Risk score: ${data.security_risk_score || 0}`;
+                badge.className = 'risk-badge ' + (
+                    data.security_risk_level === 'HIGH RISK'
+                        ? 'risk-high'
+                        : (data.security_risk_level === 'SUSPICIOUS' ? 'risk-suspicious' : 'risk-low')
+                );
+
+                const isHighRisk = data.security_risk_level === 'HIGH RISK';
+                const updateFlag = (id, active) => {
+                    const el = document.getElementById(id);
+                    if (!el) return;
+                    const dot = el.querySelector('.dot');
+                    el.classList.toggle('active', Boolean(active));
+                    el.classList.toggle('is-danger', Boolean(active && isHighRisk));
+                    if (dot) {
+                        dot.classList.toggle('active', Boolean(active));
+                        dot.classList.toggle('danger', Boolean(active && isHighRisk));
                     }
+                };
 
-                    const data = await res.json();
-                    window._lastResult = data;
-                    window._lastText = text;
+                updateFlag('flag-homograph', data.security_flags?.homograph);
+                updateFlag('flag-script', data.security_flags?.mixed_script);
+                updateFlag('flag-url', data.security_flags?.suspicious_url);
+                updateFlag('flag-ip', data.security_flags?.ip_url);
+                updateFlag('flag-brand', data.security_flags?.brand_spoof);
+                updateFlag('flag-behavior', data.security_flags?.behavioral_threat);
+                updateFlag('flag-header', data.security_flags?.header_spoof);
+                updateFlag('flag-domain', data.security_flags?.domain_risk);
+                updateFlag('flag-obfuscation', data.security_flags?.obfuscation);
+                updateFlag('flag-cyrillic', data.security_flags?.cyrillic_url);
 
-                    box.className = 'result-box ' + data.prediction;
-                    label.textContent = data.prediction === 'spam' ? '🚫 Spam' : '✅ Ham (Not Spam)';
-
-                    const rawConf = data.confidence ?? data.ml_confidence;
-                    const conf = rawConf != null ? `${(rawConf * 100).toFixed(1)}% confidence` : '';
-                    meta.textContent = `Model: ${data.model_used}${conf ? ' · ' + conf : ''}`;
-
-                    // Update Security Panel
-                    const panel = document.getElementById('securityPanel');
-                    const badge = document.getElementById('riskBadge');
-                    const threats = document.getElementById('threatList');
-                    const threatItems = document.getElementById('threatItems');
-
-                    panel.style.display = 'block';
-                    badge.textContent = `RISK SCORE: ${data.security_risk_score || 0}`;
-                    badge.className = 'risk-badge ' + (data.security_risk_level === 'HIGH RISK' ? 'risk-high' : (data.security_risk_level === 'SUSPICIOUS' ? 'risk-suspicious' : 'risk-low'));
-
-                    // Update flags
-                    const updateFlag = (id, active) => {
-                        const el = document.getElementById(id);
-                        if (!el) return;
-                        const dot = el.querySelector('.dot');
-                        if (active) {
-                            el.classList.add('active');
-                            if (dot) dot.classList.add('active');
-                            if (data.security_risk_level === 'HIGH RISK' && dot) dot.classList.add('danger');
-                        } else {
-                            el.classList.remove('active');
-                            if (dot) dot.classList.remove('active', 'danger');
-                        }
-                    };
-
-                    updateFlag('flag-homograph', data.security_flags?.homograph);
-                    updateFlag('flag-script', data.security_flags?.mixed_script);
-                    updateFlag('flag-url', data.security_flags?.suspicious_url);
-                    updateFlag('flag-ip', data.security_flags?.ip_url);
-                    updateFlag('flag-brand', data.security_flags?.brand_spoof);
-                    updateFlag('flag-behavior', data.security_flags?.behavioral_threat);
-                    updateFlag('flag-header', data.security_flags?.header_spoof);
-                    updateFlag('flag-domain', data.security_flags?.domain_risk);
-                    updateFlag('flag-obfuscation', data.security_flags?.obfuscation);
-                    updateFlag('flag-cyrillic', data.security_flags?.cyrillic_url);
-
-                    // 4. Explanation
-                    if (data.threat_explanation) {
-                        document.getElementById('explanationSection').style.display = 'block';
-                        document.getElementById('explanationText').innerText = data.threat_explanation;
-                    } else {
-                        document.getElementById('explanationSection').style.display = 'none';
-                    }
-
-                    if (data.threat_reasons && data.threat_reasons.length > 0) {
-                        threats.style.display = 'block';
-                        threatItems.innerHTML = data.threat_reasons.map(r => `<li>${escapeHtml(r)}</li>`).join('');
-                    } else {
-                        threats.style.display = 'none';
-                    }
-
-                    // Phase 63: Forensics
-                    if (data.security_details) {
-                        document.getElementById('forensicSection').style.display = 'block';
-                        const d = data.security_details;
-
-                        document.getElementById('forensic-brand').innerHTML = `
-                        Max Similarity: ${(d.brand?.max_brand_similarity * 100 || 0).toFixed(0)}%<br>
-                        Targets: ${escapeHtml(d.brand?.impersonated_brands?.join(', ') || 'None')}
-                    `;
-
-                        document.getElementById('forensic-behavior').innerHTML = `
-                        Score: ${escapeHtml(d.behavior?.behavior_score)}/100<br>
-                        Urgency: ${d.behavior?.is_urgent ? 'YES' : 'NO'}<br>
-                        Bait: ${d.behavior?.is_reward_bait ? 'YES' : 'NO'}
-                    `;
-
-                        document.getElementById('forensic-scripts').innerHTML = `
-                        Latin: ${(d.scripts?.latin_ratio * 100 || 0).toFixed(1)}%<br>
-                        Greek: ${(d.scripts?.greek_ratio * 100 || 0).toFixed(1)}%<br>
-                        Mixed: ${d.scripts?.mixed_script ? 'YES' : 'NO'}
-                    `;
-
-                        if (d.domain_intel && d.domain_intel.details && d.domain_intel.details.length > 0) {
-                            document.getElementById('forensic-intel').innerHTML = d.domain_intel.details.map(det =>
-                                `<div style="margin-bottom:5px">⚠️ <b>${escapeHtml(det.domain)}</b>: ${escapeHtml((det.threats || []).join(', '))}</div>`
-                            ).join('');
-                        } else {
-                            document.getElementById('forensic-intel').innerText = "No intelligence matches for extracted domains.";
-                        }
-                    } else {
-                        document.getElementById('forensicSection').style.display = 'none';
-                    }
-
-                    document.getElementById('feedbackRow').style.display = 'flex';
-
-                    if (data.security_details && data.security_details.obfuscation) {
-                        const obs = data.security_details.obfuscation;
-                        if (obs.is_obfuscated) {
-                            document.getElementById('forensic-intel').innerHTML += `<div style="color:var(--red); margin-top:5px;">⚠️ Obfuscation: ${escapeHtml((obs.threats || []).join(', '))}</div>`;
-                        }
-                    }
-
-                    document.getElementById('feedbackMsg').classList.remove('show');
-                    container.classList.add('show');
-                } catch (e) {
-                    errorMsg.textContent = e.message;
-                    errorMsg.classList.add('show');
-                } finally {
-                    btn.disabled = false;
-                    btnText.textContent = 'Classify';
+                const explanationSec = document.getElementById('explanationSection');
+                if (data.threat_explanation) {
+                    explanationSec.hidden = false;
+                    document.getElementById('explanationText').textContent = data.threat_explanation;
+                } else {
+                    explanationSec.hidden = true;
                 }
-            }
 
-            async function sendFeedback(isCorrect) {
-                const r = window._lastResult;
-                if (!r) return;
-                const correctLabel = isCorrect ? r.prediction : (r.prediction === 'spam' ? 'ham' : 'spam');
-                const feedbackMsg = document.getElementById('feedbackMsg');
-                const feedbackRow = document.getElementById('feedbackRow');
-                try {
-                    const res = await fetch('/feedback', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            email_text: window._lastText,
-                            predicted_label: r.prediction,
-                            correct_label: correctLabel,
-                            model_used: r.model_used
-                        }),
-                    });
-                    if (!res.ok) {
-                        throw new Error(`HTTP ${res.status}`);
-                    }
-                    feedbackMsg.textContent = isCorrect ? 'Thanks for confirming!' : 'Thanks! We\'ll use this to improve.';
-                    feedbackMsg.classList.add('show');
-                    feedbackRow.style.display = 'none';
-                } catch (e) {
-                    feedbackMsg.textContent = 'Feedback failed — try again.';
-                    feedbackMsg.classList.add('show');
+                if (data.threat_reasons && data.threat_reasons.length > 0) {
+                    threats.hidden = false;
+                    threatItems.innerHTML = data.threat_reasons
+                        .map(r => `<li>${threatIconSvg}<span>${escapeHtml(r)}</span></li>`)
+                        .join('');
+                } else {
+                    threats.hidden = true;
                 }
-            }
 
-            // Ctrl+Enter shortcut
-            document.getElementById('emailText').addEventListener('keydown', (e) => {
-                if (e.ctrlKey && e.key === 'Enter') classify();
-            });
-            function toggleForensics() {
-                const d = document.getElementById('forensicDrawer');
-                d.style.display = d.style.display === 'none' ? 'block' : 'none';
+                const forensicSec = document.getElementById('forensicSection');
+                if (data.security_details) {
+                    forensicSec.hidden = false;
+                    const d = data.security_details;
+
+                    document.getElementById('forensic-brand').innerHTML =
+                        `Max similarity: ${((d.brand?.max_brand_similarity || 0) * 100).toFixed(0)}%<br>` +
+                        `Targets: ${escapeHtml(d.brand?.impersonated_brands?.join(', ') || 'None')}`;
+
+                    document.getElementById('forensic-behavior').innerHTML =
+                        `Score: ${escapeHtml(d.behavior?.behavior_score ?? 0)}/100<br>` +
+                        `Urgency: ${d.behavior?.is_urgent ? 'Detected' : 'Clear'}<br>` +
+                        `Bait: ${d.behavior?.is_reward_bait ? 'Detected' : 'Clear'}`;
+
+                    document.getElementById('forensic-scripts').innerHTML =
+                        `Latin: ${((d.scripts?.latin_ratio || 0) * 100).toFixed(1)}%<br>` +
+                        `Greek: ${((d.scripts?.greek_ratio || 0) * 100).toFixed(1)}%<br>` +
+                        `Mixed: ${d.scripts?.mixed_script ? 'Detected' : 'Clear'}`;
+
+                    const intelEl = document.getElementById('forensic-intel');
+                    if (d.domain_intel && d.domain_intel.details && d.domain_intel.details.length > 0) {
+                        intelEl.innerHTML = d.domain_intel.details.map(det =>
+                            `<div><strong>${escapeHtml(det.domain)}</strong>: ${escapeHtml((det.threats || []).join(', '))}</div>`
+                        ).join('');
+                    } else {
+                        intelEl.textContent = 'No intelligence matches for extracted domains';
+                    }
+
+                    if (d.obfuscation && d.obfuscation.is_obfuscated) {
+                        intelEl.innerHTML += `<div style="color:var(--p-danger); margin-top:6px;">Obfuscation: ${escapeHtml((d.obfuscation.threats || []).join(', '))}</div>`;
+                    }
+                } else {
+                    forensicSec.hidden = true;
+                }
+
+                document.getElementById('feedbackSection').hidden = false;
+                document.getElementById('feedbackRow').style.display = 'flex';
+                const fbMsg = document.getElementById('feedbackMsg');
+                fbMsg.textContent = '';
+                fbMsg.classList.remove('show');
+            } catch (e) {
+                errorMsg.textContent = e.message;
+                errorMsg.classList.add('show');
+            } finally {
+                btn.disabled = false;
+                btnText.textContent = 'Classify email';
+                container.classList.remove('is-updating');
             }
-        </script>
+        }
+
+        async function sendFeedback(isCorrect) {
+            const r = window._lastResult;
+            if (!r) return;
+            const correctLabel = isCorrect ? r.prediction : (r.prediction === 'spam' ? 'ham' : 'spam');
+            const feedbackMsg = document.getElementById('feedbackMsg');
+            const feedbackRow = document.getElementById('feedbackRow');
+            try {
+                const res = await fetch('/feedback', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        email_text: window._lastText,
+                        predicted_label: r.prediction,
+                        correct_label: correctLabel,
+                        model_used: r.model_used
+                    }),
+                });
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                }
+                feedbackMsg.textContent = isCorrect
+                    ? 'Feedback recorded for confirmation'
+                    : 'Correction logged for retraining';
+                feedbackMsg.classList.add('show');
+                feedbackRow.style.display = 'none';
+            } catch (e) {
+                feedbackMsg.textContent = 'Feedback failed — try again';
+                feedbackMsg.classList.add('show');
+            }
+        }
+
+        document.getElementById('classifyForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            classify();
+        });
+
+        document.getElementById('emailText').addEventListener('keydown', (e) => {
+            if (!e.isComposing && e.ctrlKey && e.key === 'Enter') {
+                e.preventDefault();
+                classify();
+            }
+        });
+
+        document.getElementById('toggleHeadersBtn').addEventListener('click', (e) => {
+            const btn = e.currentTarget;
+            const drawer = document.getElementById('headerWrapper');
+            const isHidden = drawer.hidden;
+            drawer.hidden = !isHidden;
+            btn.setAttribute('aria-expanded', String(isHidden));
+        });
+
+        document.getElementById('toggleForensicsBtn').addEventListener('click', (e) => {
+            const btn = e.currentTarget;
+            const drawer = document.getElementById('forensicDrawer');
+            const isHidden = drawer.hidden;
+            drawer.hidden = !isHidden;
+            btn.setAttribute('aria-expanded', String(isHidden));
+        });
+
+        document.getElementById('correctBtn').addEventListener('click', () => sendFeedback(true));
+        document.getElementById('wrongBtn').addEventListener('click', () => sendFeedback(false));
+    </script>
 </body>
 
 </html>
