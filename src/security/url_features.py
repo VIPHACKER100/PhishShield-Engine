@@ -35,9 +35,9 @@ IP_PATTERN = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 CYRILLIC_PATTERN = re.compile(r"[\u0400-\u04FF]")
 
 
-def get_url_security_features(text: str) -> dict:
+def get_url_security_features(text: str, urls: list[str] | None = None) -> dict:
     """Analyze text for URL-based security features."""
-    urls = extract_urls(text)
+    urls = urls if urls is not None else extract_urls(text)
     domains = [get_domain(u) for u in urls]
 
     features = {

@@ -20,14 +20,14 @@ CONFUSABLES = {
 }
 
 
-def detect_homograph(text: str) -> dict:
+def detect_homograph(text: str, urls: list[str] | None = None) -> dict:
     """
     Scan text for homograph attacks in domains.
     - Mixed script detection
     - Confusable character mapping
     - Punycode conversion check
     """
-    urls = extract_urls(text)
+    urls = urls if urls is not None else extract_urls(text)
     domains = [get_domain(u) for u in urls]
 
     homograph_detected = False

@@ -16,6 +16,7 @@ _DOMAIN_RE = re.compile(
 _TOKEN_RE = re.compile(r"^[a-zA-Z0-9._-]{1,128}$")
 _ALLOWED_MODELS = {
     "naive_bayes",
+    "complement_nb",
     "logistic_regression",
     "svm",
     "random_forest",

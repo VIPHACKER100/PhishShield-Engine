@@ -23,7 +23,7 @@ import os
 import joblib
 from typing import Callable
 from sklearn.model_selection import train_test_split
-from sklearn.naive_bayes import MultinomialNB
+from sklearn.naive_bayes import MultinomialNB, ComplementNB
 from sklearn.svm import LinearSVC
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier
@@ -35,9 +35,9 @@ from src.utils.logger import logger
 
 
 class DenseTransformer(BaseEstimator, TransformerMixin):
-    """Convert sparse matrix to dense array safely, reducing dims via SVD when > 5k features."""
+    """Convert sparse matrix to dense array safely, reducing dims via SVD when > 1k features."""
 
-    def __init__(self, max_dense_features: int = 5000, svd_components: int = 256):
+    def __init__(self, max_dense_features: int = 1000, svd_components: int = 128):
         self.max_dense_features = max_dense_features
         self.svd_components = svd_components
         self._svd = None
@@ -88,46 +88,60 @@ def _make_naive_bayes():
     return MultinomialNB(alpha=0.1)
 
 
+def _make_complement_nb():
+    # ComplementNB handles skewed spam/ham class balance better than MultinomialNB on sparse text
+    return ComplementNB(alpha=0.1)
+
+
 def _make_logistic_regression():
-    return LogisticRegression(C=5.0, solver="saga", max_iter=1000, random_state=42)
+    return LogisticRegression(
+        C=2.0,
+        solver="lbfgs",
+        class_weight="balanced",
+        max_iter=1000,
+        random_state=42,
+    )
 
 
 def _make_svm():
     # Wrap in CalibratedClassifierCV so predict_proba is available
-    return CalibratedClassifierCV(LinearSVC(C=1.0, max_iter=10_000), cv=3)
+    return CalibratedClassifierCV(
+        LinearSVC(
+            C=1.0,
+            class_weight="balanced",
+            max_iter=10_000,
+            random_state=42,
+        ),
+        cv=3,
+        method="sigmoid",
+    )
 
 
 def _make_random_forest():
-    # MaxAbsScaler preserves sparsity → no dense conversion needed
-    return Pipeline(
-        [
-            ("scaler", MaxAbsScaler()),
-            (
-                "clf",
-                RandomForestClassifier(
-                    n_estimators=200,
-                    max_depth=30,
-                    min_samples_leaf=2,
-                    n_jobs=-1,
-                    random_state=42,
-                ),
-            ),
-        ]
+    # Trees are scale-invariant; skip redundant MaxAbsScaler sparse copy
+    return RandomForestClassifier(
+        n_estimators=250,
+        max_depth=None,
+        min_samples_leaf=1,
+        class_weight="balanced_subsample",
+        n_jobs=-1,
+        random_state=42,
     )
 
 
 def _make_gradient_boosting():
-    # HistGB requires dense arrays. We densify it inside the pipeline.
+    # HistGB requires dense arrays; SVD keeps dimensionality compact for wide TF-IDF spaces.
     return Pipeline(
         [
-            ("scaler", MaxAbsScaler()),
-            ("dense", DenseTransformer()),
+            ("dense", DenseTransformer(max_dense_features=1000, svd_components=128)),
             (
                 "clf",
                 HistGradientBoostingClassifier(
                     max_iter=200,
-                    learning_rate=0.1,
-                    max_leaf_nodes=63,
+                    learning_rate=0.08,
+                    max_leaf_nodes=31,
+                    l2_regularization=0.1,
+                    early_stopping="auto",
                     random_state=42,
                 ),
             ),
@@ -137,6 +151,7 @@ def _make_gradient_boosting():
 
 MODEL_FACTORIES: dict[str, callable] = {
     "naive_bayes": _make_naive_bayes,
+    "complement_nb": _make_complement_nb,
     "logistic_regression": _make_logistic_regression,
     "svm": _make_svm,
     "random_forest": _make_random_forest,
@@ -149,21 +164,18 @@ MODEL_REGISTRY = MODEL_FACTORIES
 if _LGBM_AVAILABLE:
 
     def _make_lgbm():
-        return Pipeline(
-            [
-                ("scaler", MaxAbsScaler()),
-                (
-                    "clf",
-                    LGBMClassifier(
-                        n_estimators=300,
-                        learning_rate=0.05,
-                        num_leaves=63,
-                        n_jobs=-1,
-                        random_state=42,
-                        verbosity=-1,
-                    ),
-                ),
-            ]
+        return LGBMClassifier(
+            n_estimators=300,
+            learning_rate=0.05,
+            num_leaves=63,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            reg_alpha=0.1,
+            reg_lambda=1.0,
+            class_weight="balanced",
+            n_jobs=-1,
+            random_state=42,
+            verbosity=-1,
         )
 
     MODEL_FACTORIES["lgbm"] = _make_lgbm

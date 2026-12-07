@@ -99,11 +99,29 @@ except Exception:  # pragma: no cover
 # ---------------------------------------------------------------------------
 # Compiled regex patterns (compile once, reuse)
 # ---------------------------------------------------------------------------
-_RE_URL = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+_RE_URL = re.compile(r"https?://([^\s/]+)\S*|www\.([^\s/]+)\S*", re.IGNORECASE)
 _RE_EMAIL = re.compile(r"\S+@\S+\.\S+")
-_RE_NUMBER = re.compile(r"\d+")
+_RE_CURRENCY = re.compile(r"[$€£¥]")
+_RE_NUMBER = re.compile(r"\b\d+\b")
 _RE_PUNCT = re.compile(r"[{}]+".format(re.escape(string.punctuation)))
 _RE_WHITESPACE = re.compile(r"\s+")
+_RE_IPV4_HOST = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$")
+
+
+def _replace_url_match(match: re.Match) -> str:
+    host = (match.group(1) or match.group(2) or "").split(":")[0].lower().strip(".")
+    if not host:
+        return " urltoken "
+    if _RE_IPV4_HOST.match(host):
+        return " urltoken ipurltoken "
+    parts = [p for p in host.split(".") if p]
+    if len(parts) >= 2:
+        tld = parts[-1]
+        core = parts[-2] if len(parts) >= 2 else ""
+        # Preserve host core + TLD hint so character n-grams & linear models see spoofed brands/TLDs
+        return f" urltoken host_{core} tld_{tld} "
+    return " urltoken "
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Public API — vectorised (operate on a whole Series at once)
@@ -116,15 +134,16 @@ def vectorized_clean(series: pd.Series) -> pd.Series:
 
     Steps (all vectorised):
     1. Lower-case
-    2. Replace URLs with token ``urltoken``
+    2. Replace URLs with ``urltoken`` plus normalized ``host_*`` / ``tld_*`` hints
     3. Replace e-mail addresses with token ``emailtoken``
-    4. Strip numbers
-    5. Strip punctuation
-    6. Collapse whitespace / strip leading-trailing spaces
+    4. Preserve currency markers as ``currencytoken``
+    5. Strip standalone numeric tokens while keeping alphanumeric leet-spoofs intact
+    6. Strip punctuation and collapse whitespace
     """
     s = series.fillna("").astype(str).str.lower()
-    s = s.str.replace(_RE_URL, " urltoken ", regex=True)
+    s = s.str.replace(_RE_URL, _replace_url_match, regex=True)
     s = s.str.replace(_RE_EMAIL, " emailtoken ", regex=True)
+    s = s.str.replace(_RE_CURRENCY, " currencytoken ", regex=True)
     s = s.str.replace(_RE_NUMBER, " ", regex=True)
     s = s.str.replace(_RE_PUNCT, " ", regex=True)
     s = s.str.replace(_RE_WHITESPACE, " ", regex=True).str.strip()
@@ -133,13 +152,13 @@ def vectorized_clean(series: pd.Series) -> pd.Series:
 
 def remove_stopwords_series(series: pd.Series) -> pd.Series:
     """Remove stopwords from a Series of already-tokenised-and-rejoined text."""
-    if not _STOP_WORDS:
+    stops = _STOP_WORDS
+    if not stops:
         return series
 
-    def _drop(text: str) -> str:
-        return " ".join(t for t in text.split() if t not in _STOP_WORDS)
-
-    return series.apply(_drop)
+    return series.apply(
+        lambda text: " ".join(t for t in text.split() if t not in stops)
+    )
 
 
 def _stem_single_text(text: str) -> str:

@@ -443,3 +443,123 @@ def test_drift_monitor_preprocesses_live_text_and_caps_log(tmp_path, monkeypatch
     assert "has_drift" in res
     saved = json.loads(log_path.read_text(encoding="utf-8"))
     assert len(saved) == 1000
+
+
+def test_combined_vectorizer_and_cleaning_preserves_spoofs_and_tlds(tmp_path):
+    from sklearn.pipeline import FeatureUnion
+    from src.features.vectorizer import fit_and_save, get_vectorizer
+    from src.preprocessing.text_cleaner import preprocess_text
+
+    cleaned = preprocess_text(
+        "Urgent paypa1 alert! Claim $500 at https://paypa1.xyz/login 1234"
+    )
+    assert "paypa1" in cleaned
+    assert "currencytoken" in cleaned
+    assert "host paypa1" in cleaned
+    assert "tld xyz" in cleaned
+    assert "1234" not in cleaned
+    assert "500" not in cleaned
+
+    vec = get_vectorizer("tfidf_combined", min_df=1)
+    assert isinstance(vec, FeatureUnion)
+    vec_path = tmp_path / "_test_vec.pkl"
+    _, X = fit_and_save(
+        ["paypa1 verify account", "team meeting tomorrow", "click free cash"],
+        method="tfidf_combined",
+        path=str(vec_path),
+    )
+    assert X.shape[0] == 3
+    assert vec_path.exists()
+
+
+def test_complement_nb_shap_and_tune_all_works(tmp_path):
+    from sklearn.naive_bayes import ComplementNB
+    from src.features.vectorizer import get_vectorizer
+    from src.models.explainability import get_prediction_explanation
+    from src.models.hyperparameter_tuning import tune_all
+
+    texts = [
+        "free money click win prize",
+        "free cash urgent claim now",
+        "paypa1 account verify billing",
+        "quarterly meeting schedule agenda",
+        "project update notes team",
+        "github pull request merged",
+    ] * 2
+    labels = ["spam", "spam", "spam", "ham", "ham", "ham"] * 2
+    vec = get_vectorizer("tfidf_combined", min_df=1)
+    X = vec.fit_transform(texts)
+    clf = ComplementNB(alpha=0.1).fit(X, labels)
+
+    exp = get_prediction_explanation(
+        text="Claim free money prize now",
+        prediction="spam",
+        security_results={"threat_reasons": [], "risk_level": "LOW"},
+        model=clf,
+        vectorizer=vec,
+    )
+    assert len(exp["shap_analysis"]) > 0
+    assert all(
+        not item["word"].startswith(("word__", "char__"))
+        for item in exp["shap_analysis"]
+    )
+
+    tuned = tune_all(X, labels, model_dir=str(tmp_path / "tuned"), n_iter=1)
+    assert "naive_bayes" in tuned
+    assert (tmp_path / "tuned" / "optimized_naive_bayes.pkl").exists()
+    assert (tmp_path / "tuned" / "optimized_svm.pkl").exists()
+
+
+def test_threat_intel_cache_invalidates_on_mutation(tmp_path, monkeypatch):
+    from src.security import threat_intel
+
+    monkeypatch.setattr(threat_intel, "DB_PATH", str(tmp_path / "ti_cache.db"))
+    threat_intel._invalidate_cache()
+    threat_intel.init_threat_db()
+
+    assert (
+        threat_intel.check_domain_reputation("fresh-evil.xyz")["known_threat"] is False
+    )
+    threat_intel.report_malicious_domain("fresh-evil.xyz", "Added dynamically")
+    assert (
+        threat_intel.check_domain_reputation("sub.fresh-evil.xyz")["known_threat"]
+        is True
+    )
+
+    assert threat_intel.check_text_patterns("custom-token-phish-42")["matched"] is False
+    threat_intel.add_bad_pattern(r"custom-token-phish-\d+", "custom_phish")
+    assert (
+        threat_intel.check_text_patterns("see custom-token-phish-42")["matched"] is True
+    )
+    threat_intel._invalidate_cache()
+
+
+def test_predict_batch_vectorized_matches_single_predictions(tmp_path, monkeypatch):
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.naive_bayes import MultinomialNB
+    import joblib
+    from src.models import predict as pred_mod
+
+    vec = TfidfVectorizer()
+    X = vec.fit_transform(
+        ["free prize win", "claim money now", "team meeting", "project update"]
+    )
+    clf = MultinomialNB().fit(X, ["spam", "spam", "ham", "ham"])
+    joblib.dump(vec, tmp_path / "vectorizer.pkl")
+    joblib.dump(clf, tmp_path / "naive_bayes.pkl")
+
+    monkeypatch.setattr(pred_mod, "_BASE", str(tmp_path))
+    pred_mod.clear_model_caches()
+    with patch(
+        "src.models.predict.DeepLearningModel.load", side_effect=RuntimeError("no dl")
+    ), patch(
+        "src.models.predict.VectorSearchDB.initialize",
+        side_effect=RuntimeError("no vec"),
+    ):
+        batch = pred_mod.predict_batch(
+            ["free prize win", "team meeting"], model_name="naive_bayes"
+        )
+    assert len(batch) == 2
+    assert batch[0]["prediction"] == "spam"
+    assert batch[1]["prediction"] == "ham"
+    pred_mod.clear_model_caches()

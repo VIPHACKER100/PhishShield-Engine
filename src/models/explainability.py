@@ -34,7 +34,7 @@ def _compute_single_model_shap(target_model, vec_text, bg_text):
         if isinstance(cal_list, list) and cal_list:
             estimator = cal_list[0].estimator
 
-    if type(estimator).__name__ == "MultinomialNB" and hasattr(
+    if type(estimator).__name__ in ("MultinomialNB", "ComplementNB") and hasattr(
         estimator, "feature_log_prob_"
     ):
         log_prob = estimator.feature_log_prob_
@@ -44,7 +44,12 @@ def _compute_single_model_shap(target_model, vec_text, bg_text):
                 if hasattr(X_input, "toarray")
                 else np.asarray(X_input)[0]
             )
-            return np.asarray((log_prob[1] - log_prob[0]) * arr, dtype=float)
+            diff = (
+                log_prob[0] - log_prob[1]
+                if type(estimator).__name__ == "ComplementNB"
+                else log_prob[1] - log_prob[0]
+            )
+            return np.asarray(diff * arr, dtype=float)
 
     tree_types = (
         "RandomForestClassifier",
@@ -112,9 +117,12 @@ def get_prediction_explanation(
                 top_indices = np.argsort(-np.abs(vals))[:5]
                 for idx in top_indices:
                     if vals[idx] != 0:
+                        raw_feat = str(feature_names[idx])
+                        if raw_feat.startswith(("word__", "char__")):
+                            raw_feat = raw_feat.split("__", 1)[1]
                         shap_keywords.append(
                             {
-                                "word": str(feature_names[idx]),
+                                "word": raw_feat,
                                 "impact": round(float(vals[idx]), 4),
                             }
                         )

@@ -5,10 +5,67 @@ Threat Intelligence Knowledge Base — Local database for known malicious domain
 import os
 import re
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from src.utils.sanitizer import validate_domain, sanitize_text
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "data", "threat_intel.db")
+_CACHE_LOCK = threading.Lock()
+_DOMAINS_CACHE: dict[str, str] = {}
+_DOMAINS_CACHE_KEY: tuple[str, float] | None = None
+_PATTERNS_CACHE: list[tuple[re.Pattern, str, str]] = []
+_PATTERNS_CACHE_KEY: tuple[str, float] | None = None
+
+
+def _invalidate_cache() -> None:
+    global _DOMAINS_CACHE_KEY, _PATTERNS_CACHE_KEY
+    with _CACHE_LOCK:
+        _DOMAINS_CACHE_KEY = None
+        _PATTERNS_CACHE_KEY = None
+
+
+def _load_domains_cached() -> dict[str, str]:
+    global _DOMAINS_CACHE, _DOMAINS_CACHE_KEY
+    if not os.path.exists(DB_PATH):
+        init_threat_db()
+    mtime = os.path.getmtime(DB_PATH)
+    key = (DB_PATH, mtime)
+    with _CACHE_LOCK:
+        if _DOMAINS_CACHE_KEY == key:
+            return _DOMAINS_CACHE
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            rows = conn.execute("SELECT domain, reason FROM bad_domains").fetchall()
+        finally:
+            conn.close()
+        _DOMAINS_CACHE = {d: r for d, r in rows}
+        _DOMAINS_CACHE_KEY = key
+        return _DOMAINS_CACHE
+
+
+def _load_patterns_cached() -> list[tuple[re.Pattern, str, str]]:
+    global _PATTERNS_CACHE, _PATTERNS_CACHE_KEY
+    if not os.path.exists(DB_PATH):
+        init_threat_db()
+    mtime = os.path.getmtime(DB_PATH)
+    key = (DB_PATH, mtime)
+    with _CACHE_LOCK:
+        if _PATTERNS_CACHE_KEY == key:
+            return _PATTERNS_CACHE
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            rows = conn.execute("SELECT pattern, type FROM bad_patterns").fetchall()
+        finally:
+            conn.close()
+        compiled = []
+        for pattern, p_type in rows:
+            try:
+                compiled.append((re.compile(pattern, re.IGNORECASE), pattern, p_type))
+            except re.error:
+                continue
+        _PATTERNS_CACHE = compiled
+        _PATTERNS_CACHE_KEY = key
+        return _PATTERNS_CACHE
 
 
 def init_threat_db():
@@ -47,13 +104,11 @@ def init_threat_db():
         conn.commit()
     finally:
         conn.close()
+    _invalidate_cache()
 
 
 def check_domain_reputation(domain: str) -> dict:
     """Check if a domain (or any parent domain) exists in our knowledge base."""
-    if not os.path.exists(DB_PATH):
-        init_threat_db()
-
     host = domain.split(":", 1)[0].strip()
     try:
         clean_domain = validate_domain(host)
@@ -65,17 +120,11 @@ def check_domain_reputation(domain: str) -> dict:
         ".".join(parts[i:]) for i in range(len(parts) - 1) if len(parts[i:]) >= 2
     ]
 
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        c = conn.cursor()
-        for candidate in candidates:
-            c.execute("SELECT reason FROM bad_domains WHERE domain = ?", (candidate,))
-            res = c.fetchone()
-            if res:
-                return {"known_threat": True, "reason": res[0]}
-        return {"known_threat": False}
-    finally:
-        conn.close()
+    bad_domains = _load_domains_cached()
+    for candidate in candidates:
+        if candidate in bad_domains:
+            return {"known_threat": True, "reason": bad_domains[candidate]}
+    return {"known_threat": False}
 
 
 def report_malicious_domain(domain: str, reason: str):
@@ -96,6 +145,7 @@ def report_malicious_domain(domain: str, reason: str):
         conn.commit()
     finally:
         conn.close()
+    _invalidate_cache()
 
 
 def add_bad_pattern(pattern: str, pattern_type: str = "phishing") -> None:
@@ -113,29 +163,21 @@ def add_bad_pattern(pattern: str, pattern_type: str = "phishing") -> None:
         conn.commit()
     finally:
         conn.close()
+    _invalidate_cache()
 
 
 def check_text_patterns(text: str) -> dict:
     """Match bounded text against known threat patterns in bad_patterns."""
     if not text:
         return {"matched": False, "matches": []}
-    if not os.path.exists(DB_PATH):
-        init_threat_db()
 
     bounded = text[:50_000]
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        rows = conn.execute("SELECT pattern, type FROM bad_patterns").fetchall()
-    finally:
-        conn.close()
+    compiled_patterns = _load_patterns_cached()
 
     matches = []
-    for pattern, p_type in rows:
-        try:
-            if re.search(pattern, bounded, re.IGNORECASE):
-                matches.append({"pattern": pattern, "type": p_type})
-        except re.error:
-            continue
+    for regex, pattern, p_type in compiled_patterns:
+        if regex.search(bounded):
+            matches.append({"pattern": pattern, "type": p_type})
     return {"matched": len(matches) > 0, "matches": matches}
 
 

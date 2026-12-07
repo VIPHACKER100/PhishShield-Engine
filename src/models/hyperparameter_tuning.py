@@ -104,11 +104,16 @@ def tune_model(
     cfg = PARAM_DISTRIBUTIONS[model_name]
     X = _to_dense_if_needed(X_train, model_name)
 
+    from collections import Counter
+
+    counts = Counter(y_train)
+    eff_cv = max(2, min(cv, min(counts.values()))) if counts else cv
+
     rs = RandomizedSearchCV(
         estimator=cfg["model"](),
         param_distributions=cfg["params"],
         n_iter=n_iter,
-        cv=cv,
+        cv=eff_cv,
         scoring="f1_macro",
         n_jobs=-1,
         random_state=random_state,
@@ -151,11 +156,15 @@ def tune_all(
             "best_params": result["best_params"],
             "best_score": result["best_score"],
         }
-        best_est = rs.best_estimator_
+        best_est = result["best_model"]
         if name == "svm" and not hasattr(best_est, "predict_proba"):
             from sklearn.calibration import CalibratedClassifierCV
+            from collections import Counter
 
-            best_est = CalibratedClassifierCV(best_est, cv=3).fit(X_train, y_train)
+            min_cls = min(Counter(y_train).values()) if len(y_train) else 3
+            best_est = CalibratedClassifierCV(best_est, cv=max(2, min(3, min_cls))).fit(
+                X_train, y_train
+            )
         path = os.path.join(model_dir, f"optimized_{name}.pkl")
         joblib.dump(best_est, path)
         logger.info("Saved optimized %s → %s", name, path)

@@ -25,8 +25,8 @@ def calculate_security_risk(text: str, raw_headers: str = "") -> dict:
     Uses weights and thresholds from centralized config.
     """
     urls = extract_urls(text)
-    url_feats = get_url_security_features(text)
-    homograph_feats = detect_homograph(text)
+    url_feats = get_url_security_features(text, urls=urls)
+    homograph_feats = detect_homograph(text, urls=urls)
     script_feats = detect_script_types(text)
     brand_feats = detect_brand_impersonation(text, urls)
     behavior_feats = analyze_text_behavior(text)

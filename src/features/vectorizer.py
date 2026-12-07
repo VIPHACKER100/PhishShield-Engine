@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import joblib
 from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
+from sklearn.pipeline import FeatureUnion
 from src.utils.logger import logger
 
 # ---------------------------------------------------------------------------
@@ -27,6 +28,7 @@ VECTORIZER_TYPES: dict[str, type] = {
     "bow": CountVectorizer,
     "tfidf": TfidfVectorizer,
     "tfidf_char": TfidfVectorizer,  # character n-gram variant
+    "tfidf_combined": FeatureUnion,  # word + char_wb TF-IDF union
 }
 
 # Sensible defaults that work well for email phishing / spam detection
@@ -68,7 +70,7 @@ def get_vectorizer(method: str = "tfidf", **kwargs):
     Parameters
     ----------
     method : str
-        One of ``"tfidf"`` (default), ``"bow"``, or ``"tfidf_char"``.
+        One of ``"tfidf"`` (default), ``"bow"``, ``"tfidf_char"``, or ``"tfidf_combined"``.
     **kwargs
         Override any default parameter.
     """
@@ -76,6 +78,31 @@ def get_vectorizer(method: str = "tfidf", **kwargs):
     if method not in VECTORIZER_TYPES:
         raise ValueError(
             f"Unknown method '{method}'. Choose from {list(VECTORIZER_TYPES)}"
+        )
+    if method == "tfidf_combined":
+        word_kw = {
+            "ngram_range": (1, 2),
+            "sublinear_tf": True,
+            "min_df": kwargs.pop("word_min_df", kwargs.get("min_df", 2)),
+            "max_df": kwargs.get("max_df", 0.95),
+            "max_features": kwargs.pop("word_max_features", 80_000),
+            "strip_accents": "unicode",
+            "analyzer": "word",
+        }
+        char_kw = {
+            "ngram_range": (3, 5),
+            "sublinear_tf": True,
+            "min_df": kwargs.pop("char_min_df", kwargs.get("min_df", 3)),
+            "max_df": kwargs.get("max_df", 0.95),
+            "max_features": kwargs.pop("char_max_features", 60_000),
+            "strip_accents": "unicode",
+            "analyzer": "char_wb",
+        }
+        return FeatureUnion(
+            [
+                ("word", TfidfVectorizer(**word_kw)),
+                ("char", TfidfVectorizer(**char_kw)),
+            ]
         )
     merged = {**DEFAULT_KWARGS.get(method, {}), **kwargs}
     return VECTORIZER_TYPES[method](**merged)
@@ -94,6 +121,8 @@ def fit_and_save(
     -------
     (vectorizer, X_train_sparse_matrix)
     """
+    if len(X_train) < 10 and "min_df" not in kwargs:
+        kwargs["min_df"] = 1
     vec = get_vectorizer(method, **kwargs)
     X_transformed = vec.fit_transform(X_train)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)

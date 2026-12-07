@@ -21,23 +21,43 @@ import functools
 
 _dl_model: DeepLearningModel | None = None
 _vector_db: VectorSearchDB | None = None
+_dl_unavailable: bool = False
+_vector_db_unavailable: bool = False
 
 
-def _get_dl_model() -> DeepLearningModel:
-    """Lazy-load the transformer model once."""
-    global _dl_model
+def _get_dl_model() -> DeepLearningModel | None:
+    """Lazy-load the transformer model once, caching unavailability to avoid per-request retries."""
+    global _dl_model, _dl_unavailable
+    if _dl_unavailable:
+        return None
     if _dl_model is None:
-        _dl_model = DeepLearningModel()
-        _dl_model.load()
+        try:
+            candidate = DeepLearningModel()
+            candidate.load()
+            _dl_model = candidate
+        except Exception as exc:
+            _dl_unavailable = True
+            logger.warning(
+                "Deep learning model unavailable, falling back to ML-only: %s", exc
+            )
+            return None
     return _dl_model
 
 
-def _get_vector_db() -> VectorSearchDB:
-    """Lazy-load the ChromaDB vector store once."""
-    global _vector_db
+def _get_vector_db() -> VectorSearchDB | None:
+    """Lazy-load ChromaDB once, caching unavailability to avoid per-request retries."""
+    global _vector_db, _vector_db_unavailable
+    if _vector_db_unavailable:
+        return None
     if _vector_db is None:
-        _vector_db = VectorSearchDB()
-        _vector_db.initialize()
+        try:
+            candidate = VectorSearchDB()
+            candidate.initialize()
+            _vector_db = candidate
+        except Exception as exc:
+            _vector_db_unavailable = True
+            logger.warning("Vector search unavailable: %s", exc)
+            return None
     return _vector_db
 
 
@@ -60,9 +80,14 @@ def _load_model(path: str):
 
 
 def clear_model_caches() -> None:
-    """Clear cached vectorizer and model artifacts."""
+    """Clear cached vectorizer, model artifacts, and optional availability flags."""
+    global _dl_model, _vector_db, _dl_unavailable, _vector_db_unavailable
     _load_vectorizer_cached.cache_clear()
     _load_model_cached.cache_clear()
+    _dl_model = None
+    _vector_db = None
+    _dl_unavailable = False
+    _vector_db_unavailable = False
 
 
 _BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "models")
@@ -121,87 +146,61 @@ def _default_model_name() -> str:
     return "naive_bayes"
 
 
-def predict_email(
-    text: str, model_name: str | None = None, raw_headers: str = ""
-) -> dict:
-    """
-    Classify a single email text with security scanning.
-
-    Ensemble pipeline:
-      1. Deterministic security heuristics (SPF, DKIM, homographs, etc.)
-      2. Traditional ML (TF-IDF + sklearn model)
-      3. Deep learning (HuggingFace Transformer)
-      4. Vector similarity search (ChromaDB)
-      5. SHAP explainability
-    """
-    from src.security.risk_scoring import calculate_security_risk
-
+def _load_artifacts(model_name: str | None = None):
+    """Resolve and load vectorizer, model, and canonical model name."""
     vectorizer_path = os.path.join(_BASE, "vectorizer.pkl")
     if not os.path.exists(vectorizer_path):
         raise FileNotFoundError("Vectorizer not found. Run training first.")
 
-    model_name = _sanitize_model_name(model_name)
-    model_path = _safe_model_path(model_name)
+    resolved_name = _sanitize_model_name(model_name)
+    model_path = _safe_model_path(resolved_name)
     if not os.path.exists(model_path):
-        raise FileNotFoundError(f"Model '{model_name}' not found at {model_path}")
+        raise FileNotFoundError(f"Model '{resolved_name}' not found at {model_path}")
 
-    # 1. Run Security Analysis with optional headers
+    return resolved_name, _load_vectorizer(vectorizer_path), _load_model(model_path)
+
+
+def _assemble_prediction_result(
+    text: str,
+    raw_headers: str,
+    model_name: str,
+    model,
+    vectorizer,
+    ml_prediction: str,
+    ml_confidence: float | None,
+) -> dict:
+    """Run security rules, optional DL/vector signals, and SHAP explanation."""
+    from src.security.risk_scoring import calculate_security_risk
+    from src.security.rules_engine import run_security_rules
+    from src.models.explainability import get_prediction_explanation
+
     security_analysis = calculate_security_risk(text, raw_headers)
 
-    # 2. Run Traditional ML Model (TF-IDF + sklearn)
-    vectorizer = _load_vectorizer(vectorizer_path)
-    model = _load_model(model_path)
-
-    cleaned = preprocess_text(text)
-    features = vectorizer.transform([cleaned])
-
-    ml_prediction = model.predict(features)[0]
-
-    # Confidence (probability)
-    ml_confidence = None
-    if hasattr(model, "predict_proba"):
-        proba = model.predict_proba(features)[0]
-        ml_confidence = float(max(proba))
-    elif hasattr(model, "decision_function"):
-        import numpy as np
-
-        df = model.decision_function(features)[0]
-        ml_confidence = float(1.0 / (1.0 + np.exp(-abs(df))))
-
-    # 3. Run Deep Learning Model (Transformer)
     dl_result = {"prediction": None, "confidence": None, "model_used": None}
     try:
         dl_model = _get_dl_model()
-        dl_result = dl_model.predict(text)
+        if dl_model is not None:
+            dl_result = dl_model.predict(text)
     except Exception as e:
-        logger.warning(
-            "Deep learning model unavailable, falling back to ML-only: %s", e
-        )
+        logger.debug("DL prediction skipped: %s", e)
 
-    # 4. Run Vector Similarity Search
     similar_threats = []
     try:
         vector_db = _get_vector_db()
-        similar_threats = vector_db.search_similar(text, n_results=3)
+        if vector_db is not None:
+            similar_threats = vector_db.search_similar(text, n_results=3)
     except Exception as e:
-        logger.warning("Vector search unavailable: %s", e)
+        logger.debug("Vector search skipped: %s", e)
 
-    # 5. Ensemble decision
-    # Priority: security override > DL confidence > ML confidence > vector similarity
     final_prediction = ml_prediction
-
-    # If the deep learning model has a strong opinion, let it weigh in
     if dl_result["prediction"] is not None:
         dl_conf = dl_result.get("confidence", 0) or 0
         ml_conf = ml_confidence or 0
-        # If DL says spam with high confidence, trust it
         if dl_result["prediction"] == "spam" and dl_conf > 0.7:
             final_prediction = "spam"
-        # If ML and DL disagree, trust the more confident one
         elif dl_result["prediction"] != ml_prediction and dl_conf > ml_conf:
             final_prediction = dl_result["prediction"]
 
-    # Vector similarity boost: if similar known phishing emails found
     if similar_threats:
         spam_matches = sum(
             1
@@ -216,9 +215,6 @@ def predict_email(
                 spam_matches,
             )
 
-    # Security rule override (highest priority via unified rules_engine)
-    from src.security.rules_engine import run_security_rules
-
     rule_eval = run_security_rules(
         security_analysis["security_flags"], security_analysis["risk_score"]
     )
@@ -232,9 +228,6 @@ def predict_email(
             security_analysis["risk_score"],
             rule_eval["reason"],
         )
-
-    # 6. Explainability (SHAP with model + vectorizer passed in)
-    from src.models.explainability import get_prediction_explanation
 
     explanation = get_prediction_explanation(
         text, final_prediction, security_analysis, model=model, vectorizer=vectorizer
@@ -275,6 +268,65 @@ def predict_email(
     return result
 
 
+def _extract_confidences(model, features) -> list[float | None]:
+    """Compute calibrated probability / sigmoid confidences for a sparse batch matrix."""
+    n_rows = features.shape[0]
+    if hasattr(model, "predict_proba"):
+        probas = model.predict_proba(features)
+        return [float(max(row)) for row in probas]
+    if hasattr(model, "decision_function"):
+        import numpy as np
+
+        dfs = np.atleast_1d(model.decision_function(features))
+        return [float(1.0 / (1.0 + np.exp(-abs(float(val))))) for val in dfs]
+    return [None] * n_rows
+
+
+def predict_email(
+    text: str, model_name: str | None = None, raw_headers: str = ""
+) -> dict:
+    """
+    Classify a single email text with security scanning.
+    """
+    resolved_name, vectorizer, model = _load_artifacts(model_name)
+    cleaned = preprocess_text(text)
+    features = vectorizer.transform([cleaned])
+    ml_prediction = model.predict(features)[0]
+    ml_confidence = _extract_confidences(model, features)[0]
+
+    return _assemble_prediction_result(
+        text=text,
+        raw_headers=raw_headers,
+        model_name=resolved_name,
+        model=model,
+        vectorizer=vectorizer,
+        ml_prediction=ml_prediction,
+        ml_confidence=ml_confidence,
+    )
+
+
 def predict_batch(texts: list[str], model_name: str | None = None) -> list[dict]:
-    """Classify multiple emails."""
-    return [predict_email(t, model_name) for t in texts]
+    """Classify multiple emails using batched preprocessing and ML vectorization."""
+    if not texts:
+        return []
+    import pandas as pd
+    from src.preprocessing.text_cleaner import vectorized_clean, remove_stopwords_series
+
+    resolved_name, vectorizer, model = _load_artifacts(model_name)
+    cleaned = remove_stopwords_series(vectorized_clean(pd.Series(texts))).tolist()
+    features = vectorizer.transform(cleaned)
+    ml_preds = model.predict(features)
+    ml_confs = _extract_confidences(model, features)
+
+    return [
+        _assemble_prediction_result(
+            text=raw_text,
+            raw_headers="",
+            model_name=resolved_name,
+            model=model,
+            vectorizer=vectorizer,
+            ml_prediction=pred,
+            ml_confidence=conf,
+        )
+        for raw_text, pred, conf in zip(texts, ml_preds, ml_confs)
+    ]

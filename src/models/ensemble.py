@@ -17,11 +17,10 @@ import scipy.sparse as sp
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import VotingClassifier, StackingClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.naive_bayes import MultinomialNB
+from sklearn.naive_bayes import MultinomialNB, ComplementNB
 from sklearn.svm import LinearSVC
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import MaxAbsScaler
 
 from src.models.train_models import DenseTransformer
 from src.utils.logger import logger
@@ -38,24 +37,49 @@ except ImportError:
 
 
 def _base_estimators() -> list[tuple[str, object]]:
-    """Return a list of (name, estimator) for use in ensembles."""
+    """Return diverse text-optimized base estimators with complementary strengths."""
     estimators: list[tuple[str, object]] = [
         ("nb", MultinomialNB(alpha=0.1)),
-        # LinearSVC needs calibration for soft voting / stacking
-        ("svm", CalibratedClassifierCV(LinearSVC(C=1.0, max_iter=10_000), cv=3)),
-        # HistGB works on dense arrays; we wrap it so sparse input is handled
+        ("cnb", ComplementNB(alpha=0.1)),
+        (
+            "lr",
+            LogisticRegression(
+                C=2.0,
+                solver="lbfgs",
+                class_weight="balanced",
+                max_iter=1000,
+                random_state=42,
+            ),
+        ),
+        (
+            "svm",
+            CalibratedClassifierCV(
+                LinearSVC(
+                    C=1.0,
+                    class_weight="balanced",
+                    max_iter=10_000,
+                    random_state=42,
+                ),
+                cv=3,
+                method="sigmoid",
+            ),
+        ),
         (
             "hgb",
             Pipeline(
                 [
-                    ("scaler", MaxAbsScaler()),
-                    ("dense", DenseTransformer()),
+                    (
+                        "dense",
+                        DenseTransformer(max_dense_features=1000, svd_components=128),
+                    ),
                     (
                         "clf",
                         HistGradientBoostingClassifier(
                             max_iter=200,
-                            learning_rate=0.1,
-                            max_leaf_nodes=63,
+                            learning_rate=0.08,
+                            max_leaf_nodes=31,
+                            l2_regularization=0.1,
+                            early_stopping="auto",
                             random_state=42,
                         ),
                     ),
@@ -67,21 +91,18 @@ def _base_estimators() -> list[tuple[str, object]]:
         estimators.append(
             (
                 "lgbm",
-                Pipeline(
-                    [
-                        ("scaler", MaxAbsScaler()),
-                        (
-                            "clf",
-                            LGBMClassifier(
-                                n_estimators=300,
-                                learning_rate=0.05,
-                                num_leaves=63,
-                                n_jobs=-1,
-                                random_state=42,
-                                verbosity=-1,
-                            ),
-                        ),
-                    ]
+                LGBMClassifier(
+                    n_estimators=300,
+                    learning_rate=0.05,
+                    num_leaves=63,
+                    subsample=0.8,
+                    colsample_bytree=0.8,
+                    reg_alpha=0.1,
+                    reg_lambda=1.0,
+                    class_weight="balanced",
+                    n_jobs=-1,
+                    random_state=42,
+                    verbosity=-1,
                 ),
             )
         )
@@ -89,25 +110,31 @@ def _base_estimators() -> list[tuple[str, object]]:
 
 
 def build_voting_ensemble() -> VotingClassifier:
-    """Soft-voting ensemble — fast, interpretable, good baseline."""
+    """Weighted soft-voting ensemble prioritizing calibrated linear/boosting classifiers."""
+    estimators = _base_estimators()
+    weight_map = {"nb": 1, "cnb": 1.5, "lr": 2, "svm": 2, "hgb": 1, "lgbm": 2}
+    weights = [weight_map.get(name, 1) for name, _ in estimators]
     return VotingClassifier(
-        estimators=_base_estimators(),
+        estimators=estimators,
         voting="soft",
+        weights=weights,
         n_jobs=-1,
     )
 
 
 def build_stacking_ensemble() -> StackingClassifier:
     """
-    Stacking ensemble with LogisticRegression meta-learner.
-
-    Uses 5-fold cross-val to generate out-of-fold predictions as
-    meta-features, then fits the meta-learner.  Typically 1-3% better than
-    voting but ~3× slower to train.
+    Stacking ensemble with balanced LogisticRegression meta-learner.
     """
     return StackingClassifier(
         estimators=_base_estimators(),
-        final_estimator=LogisticRegression(C=1.0, solver="lbfgs", max_iter=500),
+        final_estimator=LogisticRegression(
+            C=1.0,
+            class_weight="balanced",
+            solver="lbfgs",
+            max_iter=500,
+            random_state=42,
+        ),
         cv=5,
         stack_method="predict_proba",
         n_jobs=-1,

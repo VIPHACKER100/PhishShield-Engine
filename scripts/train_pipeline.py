@@ -40,7 +40,7 @@ from src.utils.logger import logger
 
 def run_pipeline(
     dataset_path: str = "data/raw/emails.csv",
-    vectorizer_method: str = "tfidf",
+    vectorizer_method: str = "tfidf_combined",
     model_dir: str = "models",
     generate: bool = False,
     tune: bool = False,
@@ -231,8 +231,8 @@ def main():
     )
     parser.add_argument(
         "--vectorizer", "--model_type", dest="vectorizer",
-        default="tfidf", choices=["tfidf", "bow", "tfidf_char"],
-        help="Vectoriser method (default: tfidf)",
+        default="tfidf_combined", choices=["tfidf", "bow", "tfidf_char", "tfidf_combined"],
+        help="Vectoriser method (default: tfidf_combined)",
     )
     parser.add_argument("--model_dir", default="models",
                         help="Directory to save models")
