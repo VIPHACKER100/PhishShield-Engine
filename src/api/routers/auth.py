@@ -8,33 +8,44 @@ Rate limits (per IP address, enforced by SlowAPI):
   POST /auth/password-reset        → 5 requests / minute
 """
 
-from fastapi import APIRouter, HTTPException, Request, Depends
-from slowapi import Limiter
+import os
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Depends
 from slowapi.util import get_remote_address
 
+from src.api.limiter import limiter as _limiter
 from src.api.schemas import (
     RegisterRequest,
     LoginRequest,
     PasswordResetRequestSchema,
     PasswordResetSchema,
+    EmailVerificationSchema,
 )
 from src.api.auth import (
     register_user,
     authenticate_user,
+    revoke_token,
+    rotate_api_key,
     request_password_reset,
     reset_password,
+    issue_email_verification,
+    verify_email_token,
+    get_user_by_username,
     get_user_logs,
     get_user_log_by_id,
     get_user_feedback_by_id,
     delete_user_feedback,
 )
-from src.api.dependencies import get_current_user
+from src.api.dependencies import get_current_user, require_admin
 from src.core.database import User
-
+from src.utils.compliance import enforce_data_retention
 from src.utils.logger import log_security_event
+from src.utils.mailer import send_password_reset_email, send_verification_email
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-_limiter = Limiter(key_func=get_remote_address)
+
+
+def _is_prod_env() -> bool:
+    return os.environ.get("ENV", "dev").lower() in ("prod", "production", "staging")
 
 
 @router.post("/register")
@@ -64,7 +75,7 @@ async def register(request: Request, body: RegisterRequest):
 
 
 @router.post("/login")
-@_limiter.limit("5/minute")
+@_limiter.limit("10/minute")
 async def login(request: Request, body: LoginRequest):
     """
     Authenticate and receive a short-lived JWT bearer token.
@@ -88,7 +99,11 @@ async def login(request: Request, body: LoginRequest):
 
 @router.post("/password-reset-request")
 @_limiter.limit("3/minute")
-async def password_reset_request(request: Request, body: PasswordResetRequestSchema):
+async def password_reset_request(
+    request: Request,
+    body: PasswordResetRequestSchema,
+    background_tasks: BackgroundTasks,
+):
     """
     Request a password reset token.
 
@@ -100,16 +115,23 @@ async def password_reset_request(request: Request, body: PasswordResetRequestSch
     """
     client_ip = get_remote_address(request)
     raw_token = request_password_reset(body.username)
+    if raw_token:
+        user = get_user_by_username(body.username)
+        if user and user.email:
+            background_tasks.add_task(
+                send_password_reset_email, user.email, body.username, raw_token
+            )
     log_security_event(
         "PASSWORD_RESET_REQUESTED", client_ip=client_ip, username=body.username
     )
     # Return a uniform response body to prevent user enumeration.
-    # In production: send raw_token via email and do NOT include it in the response.
-    return {
-        "detail": "If that username exists, a password-reset token has been issued.",
-        # DEV ONLY — remove the line below before deploying to production:
-        "_dev_token": raw_token,
+    # Only expose the raw reset token in non-production environments.
+    response: dict = {
+        "detail": "If that username exists, a password-reset token has been issued."
     }
+    if not _is_prod_env():
+        response["_dev_token"] = raw_token
+    return response
 
 
 @router.post("/password-reset")
@@ -160,11 +182,87 @@ async def get_my_profile(current_user: User = Depends(get_current_user)):
         "id": current_user.id,
         "username": current_user.username,
         "email": current_user.email,
+        "role": getattr(current_user, "role", "user"),
         "is_email_verified": current_user.is_email_verified,
         "created_at": (
             current_user.created_at.isoformat() if current_user.created_at else None
         ),
     }
+
+
+@router.post("/logout")
+async def logout(request: Request, current_user: User = Depends(get_current_user)):
+    """Revoke the caller's Bearer JWT token."""
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(
+            status_code=400, detail="Bearer JWT token required for logout."
+        )
+    revoked = revoke_token(auth_header[7:])
+    log_security_event(
+        "USER_LOGOUT",
+        client_ip=get_remote_address(request),
+        username=current_user.username,
+    )
+    return {"detail": "Logged out successfully.", "revoked": revoked}
+
+
+@router.post("/api-key/rotate")
+async def rotate_my_api_key(
+    request: Request, current_user: User = Depends(get_current_user)
+):
+    """Rotate the authenticated user's API key and return the new one-time key."""
+    new_key = rotate_api_key(current_user.id)
+    if not new_key:
+        raise HTTPException(status_code=404, detail="User not found")
+    log_security_event(
+        "API_KEY_ROTATED",
+        client_ip=get_remote_address(request),
+        username=current_user.username,
+    )
+    return {"username": current_user.username, "api_key": new_key}
+
+
+@router.post("/verify-email-request")
+@_limiter.limit("3/minute")
+async def verify_email_request(
+    request: Request,
+    body: PasswordResetRequestSchema,
+    background_tasks: BackgroundTasks,
+):
+    """Issue a one-time email verification token (non-enumerating)."""
+    raw_token = issue_email_verification(body.username)
+    if raw_token:
+        user = get_user_by_username(body.username)
+        if user and user.email:
+            background_tasks.add_task(
+                send_verification_email, user.email, body.username, raw_token
+            )
+    resp: dict = {
+        "detail": "If that username has an email on file, a verification token has been issued."
+    }
+    if not _is_prod_env():
+        resp["_dev_token"] = raw_token
+    return resp
+
+
+@router.post("/verify-email")
+@_limiter.limit("5/minute")
+async def verify_email(request: Request, body: EmailVerificationSchema):
+    """Verify a user's email address with a one-time token."""
+    ok = verify_email_token(body.username, body.token)
+    if not ok:
+        raise HTTPException(
+            status_code=400, detail="Invalid or expired verification token."
+        )
+    return {"detail": "Email verified successfully."}
+
+
+@router.post("/admin/retention")
+async def run_retention_policy(admin_user: User = Depends(require_admin)):
+    """Trigger compliance data retention cleanup (admin-only)."""
+    deleted = enforce_data_retention()
+    return {"status": "completed", "deleted": deleted, "actor": admin_user.username}
 
 
 @router.get("/logs")

@@ -221,8 +221,9 @@
         }
 
         .result-container.show {
-            max-height: 500px;
+            max-height: 2500px;
             opacity: 1;
+            overflow: visible;
         }
 
         .result-box {
@@ -482,7 +483,7 @@
                 onclick="document.getElementById('headerWrapper').style.display='block'; this.style.display='none'">+
                 Add Email Headers (Deep Scan)</button>
             <div id="headerWrapper" style="display:none; margin-top: 5px;">
-                <label for="headerText" style="font-size: 0.75rem; color: var(--primary);">Raw Headers
+                <label for="headerText" style="font-size: 0.75rem; color: var(--accent);">Raw Headers
                     (Optional)</label>
                 <textarea id="headerText" style="height: 60px; font-family: monospace; font-size: 0.75rem;"
                     placeholder="Paste From, Return-Path, SPF results here..."></textarea>
@@ -493,8 +494,13 @@
             <select id="modelSelect">
                 <option value="">Auto (Best Model)</option>
                 <option value="naive_bayes">Naive Bayes</option>
+                <option value="logistic_regression">Logistic Regression</option>
                 <option value="svm">SVM</option>
-                <option value="decision_tree">Decision Tree</option>
+                <option value="random_forest">Random Forest</option>
+                <option value="gradient_boosting">Gradient Boosting</option>
+                <option value="lgbm">LightGBM</option>
+                <option value="ensemble_voting">Ensemble (Voting)</option>
+                <option value="ensemble_stacking">Ensemble (Stacking)</option>
                 <option value="ensemble_model">Ensemble</option>
             </select>
             <button class="btn btn-primary" id="classifyBtn" onclick="classify()">
@@ -525,13 +531,14 @@
                         <div class="security-item" id="flag-header"><span class="dot"></span> Header Spoof</div>
                         <div class="security-item" id="flag-domain"><span class="dot"></span> Domain Risk</div>
                         <div class="security-item" id="flag-obfuscation"><span class="dot"></span> Obfuscation</div>
+                        <div class="security-item" id="flag-cyrillic"><span class="dot"></span> Cyrillic URL</div>
                     </div>
 
                     <!-- Phase 58: Explainability Summary -->
                     <div id="explanationSection"
-                        style="display:none; margin-top:15px; padding:15px; background: rgba(0,0,0,0.2); border-left: 3px solid var(--primary); border-radius: 4px;">
+                        style="display:none; margin-top:15px; padding:15px; background: rgba(0,0,0,0.2); border-left: 3px solid var(--accent); border-radius: 4px;">
                         <h4
-                            style="margin:0 0 8px 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--primary);">
+                            style="margin:0 0 8px 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent);">
                             Decision Explanation</h4>
                         <p id="explanationText" style="margin:0; font-size: 0.9rem; line-height: 1.5; color: #d1d1eb;">
                         </p>
@@ -547,22 +554,22 @@
                             style="display:none; margin-top:15px; font-size:0.8rem; background:rgba(0,0,0,0.3); border-radius:8px; padding:15px;">
                             <div class="security-grid" style="grid-template-columns: 1fr 1fr; gap: 15px;">
                                 <div class="forensic-card">
-                                    <div style="color:var(--primary); font-weight:bold; margin-bottom:5px;">Brand
+                                    <div style="color:var(--accent); font-weight:bold; margin-bottom:5px;">Brand
                                         Metrics</div>
                                     <div id="forensic-brand">N/A</div>
                                 </div>
                                 <div class="forensic-card">
-                                    <div style="color:var(--primary); font-weight:bold; margin-bottom:5px;">Behavioral
+                                    <div style="color:var(--accent); font-weight:bold; margin-bottom:5px;">Behavioral
                                         Signals</div>
                                     <div id="forensic-behavior">N/A</div>
                                 </div>
                                 <div class="forensic-card">
-                                    <div style="color:var(--primary); font-weight:bold; margin-bottom:5px;">System
+                                    <div style="color:var(--accent); font-weight:bold; margin-bottom:5px;">System
                                         Distribution</div>
                                     <div id="forensic-scripts">N/A</div>
                                 </div>
                                 <div class="forensic-card" style="grid-column: span 2;">
-                                    <div style="color:var(--primary); font-weight:bold; margin-bottom:5px;">Intelligence
+                                    <div style="color:var(--accent); font-weight:bold; margin-bottom:5px;">Intelligence
                                         Feed</div>
                                     <div id="forensic-intel">No external hits.</div>
                                 </div>
@@ -592,6 +599,15 @@
         </p>
 
         <script>
+            function escapeHtml(str) {
+                return String(str ?? '')
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;')
+                    .replace(/'/g, '&#39;');
+            }
+
             async function classify() {
                 const text = document.getElementById('emailText').value.trim();
                 const model = document.getElementById('modelSelect').value || null;
@@ -642,7 +658,8 @@
                     box.className = 'result-box ' + data.prediction;
                     label.textContent = data.prediction === 'spam' ? '🚫 Spam' : '✅ Ham (Not Spam)';
 
-                    const conf = data.confidence ? `${(data.confidence * 100).toFixed(1)}% confidence` : '';
+                    const rawConf = data.confidence ?? data.ml_confidence;
+                    const conf = rawConf != null ? `${(rawConf * 100).toFixed(1)}% confidence` : '';
                     meta.textContent = `Model: ${data.model_used}${conf ? ' · ' + conf : ''}`;
 
                     // Update Security Panel
@@ -675,10 +692,11 @@
                     updateFlag('flag-url', data.security_flags?.suspicious_url);
                     updateFlag('flag-ip', data.security_flags?.ip_url);
                     updateFlag('flag-brand', data.security_flags?.brand_spoof);
-                    updateFlag('flag-behavior', data.security_flags.behavioral_threat);
-                    updateFlag('flag-header', data.security_flags.header_spoof);
-                    updateFlag('flag-domain', data.security_flags.domain_risk);
-                    updateFlag('flag-obfuscation', data.security_flags.obfuscation);
+                    updateFlag('flag-behavior', data.security_flags?.behavioral_threat);
+                    updateFlag('flag-header', data.security_flags?.header_spoof);
+                    updateFlag('flag-domain', data.security_flags?.domain_risk);
+                    updateFlag('flag-obfuscation', data.security_flags?.obfuscation);
+                    updateFlag('flag-cyrillic', data.security_flags?.cyrillic_url);
 
                     // 4. Explanation
                     if (data.threat_explanation) {
@@ -690,7 +708,7 @@
 
                     if (data.threat_reasons && data.threat_reasons.length > 0) {
                         threats.style.display = 'block';
-                        threatItems.innerHTML = data.threat_reasons.map(r => `<li>${r}</li>`).join('');
+                        threatItems.innerHTML = data.threat_reasons.map(r => `<li>${escapeHtml(r)}</li>`).join('');
                     } else {
                         threats.style.display = 'none';
                     }
@@ -702,11 +720,11 @@
 
                         document.getElementById('forensic-brand').innerHTML = `
                         Max Similarity: ${(d.brand?.max_brand_similarity * 100 || 0).toFixed(0)}%<br>
-                        Targets: ${d.brand?.impersonated_brands?.join(', ') || 'None'}
+                        Targets: ${escapeHtml(d.brand?.impersonated_brands?.join(', ') || 'None')}
                     `;
 
                         document.getElementById('forensic-behavior').innerHTML = `
-                        Score: ${d.behavior?.behavior_score}/100<br>
+                        Score: ${escapeHtml(d.behavior?.behavior_score)}/100<br>
                         Urgency: ${d.behavior?.is_urgent ? 'YES' : 'NO'}<br>
                         Bait: ${d.behavior?.is_reward_bait ? 'YES' : 'NO'}
                     `;
@@ -719,7 +737,7 @@
 
                         if (d.domain_intel && d.domain_intel.details && d.domain_intel.details.length > 0) {
                             document.getElementById('forensic-intel').innerHTML = d.domain_intel.details.map(det =>
-                                `<div style="margin-bottom:5px">⚠️ <b>${det.domain}</b>: ${det.threats.join(', ')}</div>`
+                                `<div style="margin-bottom:5px">⚠️ <b>${escapeHtml(det.domain)}</b>: ${escapeHtml((det.threats || []).join(', '))}</div>`
                             ).join('');
                         } else {
                             document.getElementById('forensic-intel').innerText = "No intelligence matches for extracted domains.";
@@ -729,12 +747,11 @@
                     }
 
                     document.getElementById('feedbackRow').style.display = 'flex';
-                    if (data.forensic_intel) document.getElementById('forensic-intel').textContent = data.forensic_intel;
 
                     if (data.security_details && data.security_details.obfuscation) {
                         const obs = data.security_details.obfuscation;
                         if (obs.is_obfuscated) {
-                            document.getElementById('forensic-intel').innerHTML += `<div style="color:var(--danger); margin-top:5px;">⚠️ Obfuscation: ${obs.threats.join(', ')}</div>`;
+                            document.getElementById('forensic-intel').innerHTML += `<div style="color:var(--red); margin-top:5px;">⚠️ Obfuscation: ${escapeHtml((obs.threats || []).join(', '))}</div>`;
                         }
                     }
 
@@ -756,7 +773,7 @@
                 const feedbackMsg = document.getElementById('feedbackMsg');
                 const feedbackRow = document.getElementById('feedbackRow');
                 try {
-                    await fetch('/feedback', {
+                    const res = await fetch('/feedback', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -766,6 +783,9 @@
                             model_used: r.model_used
                         }),
                     });
+                    if (!res.ok) {
+                        throw new Error(`HTTP ${res.status}`);
+                    }
                     feedbackMsg.textContent = isCorrect ? 'Thanks for confirming!' : 'Thanks! We\'ll use this to improve.';
                     feedbackMsg.classList.add('show');
                     feedbackRow.style.display = 'none';

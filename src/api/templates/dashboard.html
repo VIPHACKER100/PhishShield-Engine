@@ -83,15 +83,24 @@
 
 <div id="content" class="loading">Loading metrics…</div>
 
-<p class="footer">Email Spam Classifier v2.0</p>
+<p class="footer">PhishShield Engine v3.1</p>
 
 <script>
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 async function loadDashboard() {
     const container = document.getElementById('content');
     try {
         const res = await fetch('/analytics');
         const data = await res.json();
-        if (data.error) { container.innerHTML = `<div class="card"><p>${data.error}</p></div>`; return; }
+        if (data.error) { container.innerHTML = `<div class="card"><p>${escapeHtml(data.error)}</p></div>`; return; }
 
         const best = data.best_model;
         const results = data.results;
@@ -105,7 +114,7 @@ async function loadDashboard() {
             <div class="card">
                 <h2>🏆 Best Model</h2>
                 <div class="metric">
-                    <div class="metric-value" style="color: var(--accent)">${formatName(best)}</div>
+                    <div class="metric-value" style="color: var(--accent)">${escapeHtml(formatName(best))}</div>
                     <div class="metric-label">highest F1-score</div>
                 </div>
             </div>
@@ -141,7 +150,7 @@ async function loadDashboard() {
                     <tbody>
                         ${results.map(r => `
                             <tr>
-                                <td>${formatName(r.model)}</td>
+                                <td>${escapeHtml(formatName(r.model))}</td>
                                 <td>${(r.accuracy * 100).toFixed(1)}%</td>
                                 <td>${(r.precision * 100).toFixed(1)}%</td>
                                 <td>${(r.recall * 100).toFixed(1)}%</td>
@@ -177,7 +186,7 @@ async function loadDashboard() {
             },
         });
     } catch (e) {
-        container.innerHTML = `<div class="card"><p style="color:var(--red)">Failed to load metrics: ${e.message}</p></div>`;
+        container.innerHTML = `<div class="card"><p style="color:var(--red)">Failed to load metrics: ${escapeHtml(e.message)}</p></div>`;
     }
 }
 

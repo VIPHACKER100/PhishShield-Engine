@@ -22,7 +22,10 @@ class PredictRequest(BaseModel):
     @field_validator("text")
     @classmethod
     def sanitise_body_text(cls, v: str) -> str:
-        return sanitize_text(v, MAX_TEXT_LENGTH)
+        clean = sanitize_text(v, MAX_TEXT_LENGTH)
+        if not clean:
+            raise ValueError("Email text must not be empty after sanitization.")
+        return clean
 
     @field_validator("headers")
     @classmethod
@@ -54,7 +57,13 @@ class BatchPredictRequest(BaseModel):
     @field_validator("emails")
     @classmethod
     def sanitise_batch_emails(cls, v: list[str]) -> list[str]:
-        return [sanitize_text(email, MAX_TEXT_LENGTH) for email in v]
+        cleaned = []
+        for email in v:
+            c = sanitize_text(email, MAX_TEXT_LENGTH)
+            if not c:
+                raise ValueError("Batch email entries must not be empty.")
+            cleaned.append(c)
+        return cleaned
 
     @field_validator("model_name")
     @classmethod
@@ -132,6 +141,23 @@ class PasswordResetSchema(BaseModel):
         return validate_token(v)
 
 
+class EmailVerificationSchema(BaseModel):
+    """Consume an email verification token."""
+
+    username: str = Field(..., min_length=1, max_length=50)
+    token: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def check_verif_user(cls, v: str) -> str:
+        return validate_username(v)
+
+    @field_validator("token")
+    @classmethod
+    def check_verif_token(cls, v: str) -> str:
+        return validate_token(v)
+
+
 class FeedbackRequest(BaseModel):
     model_config = {"protected_namespaces": ()}
 
@@ -143,7 +169,10 @@ class FeedbackRequest(BaseModel):
     @field_validator("email_text")
     @classmethod
     def sanitise_feedback_text(cls, v: str) -> str:
-        return sanitize_text(v, MAX_TEXT_LENGTH)
+        clean = sanitize_text(v, MAX_TEXT_LENGTH)
+        if not clean:
+            raise ValueError("Feedback email_text must not be empty.")
+        return clean
 
     @field_validator("predicted_label")
     @classmethod

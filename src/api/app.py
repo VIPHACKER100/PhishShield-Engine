@@ -10,17 +10,17 @@ from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request, HTTPException, Response
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
 from fastapi.templating import Jinja2Templates
-from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from prometheus_fastapi_instrumentator import Instrumentator
 
+from src.api.limiter import limiter
 from src.utils.logger import (
     logger,
-    security_logger,
     log_security_event,
     generate_request_id,
 )
@@ -28,6 +28,7 @@ from src.api.routers import auth, predict, analytics
 from src.core.database import init_db
 
 _ENV = os.environ.get("ENV", "dev").lower()
+_IS_PROD = _ENV in ("prod", "production", "staging")
 _ENFORCE_HTTPS = os.environ.get("ENFORCE_HTTPS", "false").lower() in ("true", "1")
 
 # Blacklisted bot / scanner User-Agents
@@ -71,12 +72,8 @@ app = FastAPI(
     description="Classify emails as Spam or Ham using ML models and multi-layered security heuristics.",
     version="3.1.0",
     lifespan=lifespan,
-    docs_url=(
-        "/docs" if _ENV != "prod" else None
-    ),  # Disable Swagger UI in production unless configured
-    redoc_url=(
-        "/redoc" if _ENV != "prod" else None
-    ),  # Disable ReDoc in production unless configured
+    docs_url=("/docs" if not _IS_PROD else None),
+    redoc_url=("/redoc" if not _IS_PROD else None),
 )
 
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
@@ -91,8 +88,7 @@ Instrumentator().instrument(app).expose(app)
 
 # HTTPS Enforcement Middleware in production or when explicitly enabled
 if _ENFORCE_HTTPS or (
-    _ENV == "prod"
-    and os.environ.get("ENABLE_HTTPS_REDIRECT", "false").lower() == "true"
+    _IS_PROD and os.environ.get("ENABLE_HTTPS_REDIRECT", "false").lower() == "true"
 ):
     app.add_middleware(HTTPSRedirectMiddleware)
 
@@ -161,7 +157,6 @@ async def anti_bot_middleware(request: Request, call_next):
 # Rate limiting & RateLimitExceeded Security Logging
 # ---------------------------------------------------------------------------
 
-limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"])
 app.state.limiter = limiter
 
 
@@ -214,13 +209,14 @@ async def security_and_request_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Strict-Transport-Security"] = (
-        "max-age=31536000; includeSubDomains; preload"
-    )
+    if request.url.scheme == "https" or _ENFORCE_HTTPS:
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains; preload"
+        )
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "script-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data:;"
     )
@@ -283,3 +279,18 @@ async def readiness():
     if not ready:
         raise HTTPException(status_code=503, detail=detail)
     return detail
+
+
+# Register CORSMiddleware last so it is outermost and applies CORS headers
+# to early 403/429/OPTIONS responses from inner middlewares.
+_cors_origins_raw = os.environ.get(
+    "CORS_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000"
+)
+_cors_origins = [o.strip() for o in _cors_origins_raw.split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+)

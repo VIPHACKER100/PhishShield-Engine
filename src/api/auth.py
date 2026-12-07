@@ -19,10 +19,12 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 import bcrypt  # type: ignore
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 
-from src.utils.logger import logger
+from src.utils.logger import logger, log_security_event
 from src.utils.secrets import vault
-from src.core.database import SessionLocal, User, UsageLog
+from src.core.database import SessionLocal, User, UsageLog, RevokedToken
 
 # ---------------------------------------------------------------------------
 # Configuration — tune via environment variables
@@ -34,6 +36,12 @@ JWT_EXPIRY_HOURS: int = int(os.environ.get("JWT_EXPIRY_HOURS", "1"))  # Default:
 LOGIN_MAX_ATTEMPTS: int = int(os.environ.get("LOGIN_MAX_ATTEMPTS", "5"))
 LOGIN_LOCKOUT_MINUTES: int = int(os.environ.get("LOGIN_LOCKOUT_MINUTES", "15"))
 RESET_TOKEN_EXPIRY_HOURS: int = int(os.environ.get("RESET_TOKEN_EXPIRY_HOURS", "1"))
+VERIFICATION_TOKEN_EXPIRY_HOURS: int = int(
+    os.environ.get("VERIFICATION_TOKEN_EXPIRY_HOURS", "24")
+)
+REQUIRE_EMAIL_VERIFICATION: bool = os.environ.get(
+    "REQUIRE_EMAIL_VERIFICATION", "false"
+).lower() in ("true", "1")
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -45,20 +53,29 @@ def _hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode()).hexdigest()
 
 
-def _is_locked(user: User) -> bool:
-    """Return True if the account is currently locked."""
+def _is_locked(session, user: User) -> bool:
+    """Return True if the account is currently locked; clear expired lockouts."""
     if user.locked_until is None:
         return False
-    return datetime.now(timezone.utc) < user.locked_until.replace(tzinfo=timezone.utc)
-
-
-from src.utils.logger import logger, log_security_event
+    if datetime.now(timezone.utc) < user.locked_until.replace(tzinfo=timezone.utc):
+        return True
+    # Lockout expired — clear stale failure counter so 1 bad login doesn't re-lock
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    session.commit()
+    return False
 
 
 def _record_failed_login(session, user: User, client_ip: str = "N/A") -> None:
-    """Increment failure counter and lock the account when the threshold is exceeded."""
-    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
-    if user.failed_login_attempts >= LOGIN_MAX_ATTEMPTS:
+    """Atomically increment failure counter and lock the account when threshold is exceeded."""
+    session.execute(
+        update(User)
+        .where(User.id == user.id)
+        .values(failed_login_attempts=(User.failed_login_attempts + 1))
+    )
+    session.commit()
+    session.refresh(user)
+    if (user.failed_login_attempts or 0) >= LOGIN_MAX_ATTEMPTS:
         user.locked_until = datetime.now(timezone.utc) + timedelta(
             minutes=LOGIN_LOCKOUT_MINUTES
         )
@@ -74,7 +91,7 @@ def _record_failed_login(session, user: User, client_ip: str = "N/A") -> None:
             username=user.username,
             detail=f"Locked for {LOGIN_LOCKOUT_MINUTES} min after {user.failed_login_attempts} failed attempts",
         )
-    session.commit()
+        session.commit()
 
 
 def _reset_login_counter(session, user: User) -> None:
@@ -94,7 +111,9 @@ def init_db():
     pass
 
 
-def register_user(username: str, password: str, email: str | None = None) -> dict:
+def register_user(
+    username: str, password: str, email: str | None = None, role: str = "user"
+) -> dict:
     """
     Register a new user.
 
@@ -104,7 +123,7 @@ def register_user(username: str, password: str, email: str | None = None) -> dic
       • At least one special character
 
     Returns user info with the API key — this is the ONLY time the raw key is revealed.
-    Callers should treat the returned api_key as a one-time secret.
+    Only the SHA-256 hash and masked prefix are persisted in the database.
     """
     # --- Password policy ---
     if len(password) < 8:
@@ -123,11 +142,15 @@ def register_user(username: str, password: str, email: str | None = None) -> dic
 
         password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
         api_key = f"pse_{secrets.token_hex(24)}"  # prefix pse_ = PhishShield Engine
+        api_key_prefix = api_key[:12]
 
         user = User(
             username=username,
             password_hash=password_hash,
-            api_key=api_key,
+            api_key=f"{api_key_prefix}...",
+            api_key_hash=_hash_token(api_key),
+            api_key_prefix=api_key_prefix,
+            role=role if role in ("user", "admin") else "user",
             email=email,
             is_email_verified=False,
             failed_login_attempts=0,
@@ -135,8 +158,10 @@ def register_user(username: str, password: str, email: str | None = None) -> dic
         session.add(user)
         session.commit()
         logger.info("Registered user: %s", username)
-        # NOTE: api_key is returned once here. Treat it as a secret and store it safely.
-        return {"username": username, "api_key": api_key}
+        return {"username": username, "api_key": api_key, "role": user.role}
+    except IntegrityError:
+        session.rollback()
+        raise ValueError(f"Username '{username}' or email already exists.")
     except Exception:
         session.rollback()
         raise
@@ -164,7 +189,7 @@ def authenticate_user(
             return None
 
         # Account lockout check
-        if _is_locked(user):
+        if _is_locked(session, user):
             logger.warning("Login attempt on locked account: %s", username)
             log_security_event(
                 "AUTH_FAILURE",
@@ -179,6 +204,16 @@ def authenticate_user(
             _record_failed_login(session, user, client_ip)
             return None
 
+        env_verif = os.environ.get("REQUIRE_EMAIL_VERIFICATION")
+        require_verif = (
+            env_verif.lower() in ("true", "1")
+            if env_verif is not None
+            else REQUIRE_EMAIL_VERIFICATION
+        )
+        if require_verif and not user.is_email_verified:
+            logger.warning("Login blocked for unverified email user: %s", username)
+            return None
+
         # Successful login
         _reset_login_counter(session, user)
 
@@ -187,6 +222,7 @@ def authenticate_user(
         token = jwt.encode(
             {
                 "sub": username,
+                "role": getattr(user, "role", "user") or "user",
                 "iat": now,
                 "exp": now + timedelta(hours=JWT_EXPIRY_HOURS),
                 "jti": jti,
@@ -203,10 +239,50 @@ def authenticate_user(
         session.close()
 
 
-def verify_token(token: str) -> str | None:
-    """Decode a JWT and return the username (`sub` claim), or None if invalid/expired."""
+def _is_token_revoked(jti: str | None) -> bool:
+    """Return True if a token JTI has been explicitly revoked."""
+    if not jti:
+        return False
+    session = SessionLocal()
+    try:
+        return session.query(RevokedToken).filter_by(jti=jti).first() is not None
+    finally:
+        session.close()
+
+
+def revoke_token(token: str) -> bool:
+    """Revoke a valid JWT by recording its `jti` in `revoked_tokens`."""
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        return False
+    jti = payload.get("jti")
+    if not jti:
+        return False
+    exp_ts = payload.get("exp")
+    expires_at = datetime.fromtimestamp(exp_ts, tz=timezone.utc) if exp_ts else None
+    session = SessionLocal()
+    try:
+        if not session.query(RevokedToken).filter_by(jti=jti).first():
+            session.add(RevokedToken(jti=jti, expires_at=expires_at))
+            session.commit()
+        return True
+    except IntegrityError:
+        session.rollback()
+        return True
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def verify_token(token: str) -> str | None:
+    """Decode a JWT, verify it is not revoked, and return the username (`sub` claim)."""
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        if _is_token_revoked(payload.get("jti")):
+            return None
         return payload.get("sub")
     except jwt.PyJWTError:
         return None
@@ -214,21 +290,110 @@ def verify_token(token: str) -> str | None:
 
 def verify_api_key(key: str) -> str | None:
     """
-    Check an API key against the DB and return the username, or None.
-
-    Uses hmac.compare_digest for constant-time comparison to prevent timing attacks.
+    Check an API key against stored SHA-256 hashes (falling back to legacy plaintext rows)
+    using constant-time comparison via hmac.compare_digest.
     """
+    if not key:
+        return None
     session = SessionLocal()
     try:
-        # Fetch all users is impractical at scale; index on api_key is present.
-        # We fetch the user by key prefix structure and then do a constant-time compare.
-        user = session.query(User).filter_by(api_key=key).first()
+        key_hash = _hash_token(key)
+        prefix = key[:12]
+        candidates = session.query(User).filter_by(api_key_prefix=prefix).all()
+        for user in candidates:
+            if user.api_key_hash and hmac.compare_digest(
+                user.api_key_hash.encode(), key_hash.encode()
+            ):
+                return user.username
+
+        # Backward compatibility ONLY for legacy unmigrated rows without api_key_hash
+        if not key.endswith("..."):
+            legacy_user = (
+                session.query(User)
+                .filter(User.api_key == key, User.api_key_hash.is_(None))
+                .first()
+            )
+            if (
+                legacy_user
+                and legacy_user.api_key
+                and hmac.compare_digest(legacy_user.api_key.encode(), key.encode())
+            ):
+                return legacy_user.username
+        return None
+    finally:
+        session.close()
+
+
+def rotate_api_key(user_id: int) -> str | None:
+    """Generate a new API key for `user_id`, store its SHA-256 hash, and return raw key."""
+    session = SessionLocal()
+    try:
+        user = session.query(User).filter_by(id=user_id).first()
         if user is None:
             return None
-        # Constant-time comparison — both sides must be the same type/length encoding.
-        if not hmac.compare_digest(user.api_key.encode(), key.encode()):
+        new_key = f"pse_{secrets.token_hex(24)}"
+        prefix = new_key[:12]
+        user.api_key = f"{prefix}..."
+        user.api_key_prefix = prefix
+        user.api_key_hash = _hash_token(new_key)
+        session.commit()
+        logger.info("Rotated API key for user '%s'.", user.username)
+        return new_key
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def issue_email_verification(username: str) -> str | None:
+    """Issue a one-time email verification token for `username`."""
+    session = SessionLocal()
+    try:
+        user = session.query(User).filter_by(username=username).first()
+        if user is None or not user.email:
             return None
-        return user.username
+        raw_token = secrets.token_urlsafe(32)
+        user.email_verification_token_hash = _hash_token(raw_token)
+        user.email_verification_expires = datetime.now(timezone.utc) + timedelta(
+            hours=VERIFICATION_TOKEN_EXPIRY_HOURS
+        )
+        session.commit()
+        return raw_token
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def verify_email_token(username: str, raw_token: str) -> bool:
+    """Consume an email verification token and mark `is_email_verified = True`."""
+    session = SessionLocal()
+    try:
+        user = session.query(User).filter_by(username=username).first()
+        if (
+            user is None
+            or not user.email_verification_token_hash
+            or not user.email_verification_expires
+        ):
+            return False
+        if datetime.now(timezone.utc) > user.email_verification_expires.replace(
+            tzinfo=timezone.utc
+        ):
+            return False
+        if not hmac.compare_digest(
+            _hash_token(raw_token), user.email_verification_token_hash
+        ):
+            return False
+        user.is_email_verified = True
+        user.email_verification_token_hash = None
+        user.email_verification_expires = None
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        raise
     finally:
         session.close()
 

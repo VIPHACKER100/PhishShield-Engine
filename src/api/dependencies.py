@@ -19,7 +19,7 @@ async def optional_auth(request: Request) -> Optional[User]:
     username = None
     if auth_header.startswith("Bearer "):
         username = verify_token(auth_header[7:])
-    elif api_key:
+    if not username and api_key:
         username = verify_api_key(api_key)
 
     if username:
@@ -30,13 +30,18 @@ async def optional_auth(request: Request) -> Optional[User]:
     return None
 
 
-async def get_current_user(
-    request: Request, user: Optional[User] = Depends(optional_auth)
-) -> User:
+async def get_current_user(user: Optional[User] = Depends(optional_auth)) -> User:
     """
     Require authentication via Bearer token or X-API-Key header.
     Raises HTTPException(401) if unauthenticated or user invalid.
     """
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
+async def require_admin(user: User = Depends(get_current_user)) -> User:
+    """Require an authenticated user with role == 'admin'."""
+    if getattr(user, "role", "user") != "admin":
+        raise HTTPException(status_code=403, detail="Admin privileges required")
     return user
