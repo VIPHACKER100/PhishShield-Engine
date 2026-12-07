@@ -4,9 +4,18 @@ Uses ChromaDB and Sentence-Transformers to find semantically similar known phish
 """
 
 import os
-import chromadb
-from sentence_transformers import SentenceTransformer
 import logging
+from types import SimpleNamespace
+
+try:
+    import chromadb
+except ImportError:
+    chromadb = SimpleNamespace(PersistentClient=None)
+
+try:
+    from sentence_transformers import SentenceTransformer
+except ImportError:
+    SentenceTransformer = None
 
 
 class VectorSearchDB:
@@ -21,7 +30,11 @@ class VectorSearchDB:
 
     def initialize(self):
         """Initialize ChromaDB client and SentenceTransformer model."""
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        if chromadb.PersistentClient is None or SentenceTransformer is None:
+            raise ImportError(
+                "chromadb and sentence-transformers are required for VectorSearchDB."
+            )
+        os.makedirs(self.db_path, exist_ok=True)
         self.client = chromadb.PersistentClient(path=self.db_path)
         self.collection = self.client.get_or_create_collection(name="phishing_emails")
         self.encoder = SentenceTransformer(self.model_name)
@@ -47,12 +60,13 @@ class VectorSearchDB:
         if not self.collection:
             self.initialize()
 
-        if self.collection.count() == 0:
+        count = self.collection.count()
+        if count == 0:
             return []
 
         embedding = self.encoder.encode(text).tolist()
         results = self.collection.query(
-            query_embeddings=[embedding], n_results=n_results
+            query_embeddings=[embedding], n_results=min(n_results, count)
         )
 
         matches = []

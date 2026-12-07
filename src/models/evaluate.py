@@ -20,7 +20,7 @@ def evaluate_model(model, X_test, y_test, model_name: str) -> dict:
     Evaluate a single model and return a metrics dictionary.
     """
     y_pred = model.predict(X_test)
-    cm = confusion_matrix(y_test, y_pred).tolist()
+    cm = confusion_matrix(y_test, y_pred, labels=["ham", "spam"]).tolist()
     metrics = {
         "model": model_name,
         "accuracy": round(accuracy_score(y_test, y_pred), 4),
@@ -65,11 +65,17 @@ def evaluate_all(
     for name, model in models.items():
         results.append(evaluate_model(model, X_test, y_test, name))
 
+    if not results:
+        logger.warning("No models provided to evaluate_all.")
+        return {"results": [], "best_model": None}
+
     best = max(results, key=lambda r: r["f1_score"])
     report = {"results": results, "best_model": best["model"]}
 
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with open(output_path, "w") as f:
+    out_dir = os.path.dirname(output_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
     logger.info(
         "Best model: %s (F1=%.4f). Metrics saved → %s",

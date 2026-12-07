@@ -20,11 +20,71 @@ import pandas as pd
 # ---------------------------------------------------------------------------
 # Optional NLTK imports (graceful fallback if NLTK is unavailable)
 # ---------------------------------------------------------------------------
+_FALLBACK_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "has",
+        "he",
+        "in",
+        "is",
+        "it",
+        "its",
+        "of",
+        "on",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "were",
+        "will",
+        "with",
+        "you",
+        "your",
+        "i",
+        "me",
+        "my",
+        "we",
+        "our",
+        "or",
+        "not",
+        "but",
+        "have",
+        "had",
+        "do",
+    }
+)
+
+
+def _fallback_stem(word: str) -> str:
+    """Lightweight suffix stemmer used only when NLTK is unavailable."""
+    if len(word) <= 3:
+        return word
+    for suffix in ("ily", "ing", "ied", "ed", "ly", "es", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            stem = word[: -len(suffix)]
+            if len(stem) >= 2 and stem[-1] == stem[-2]:
+                stem = stem[:-1]
+            return stem
+    return word
+
+
 try:
+    import os
     import nltk
 
-    for _pkg in ("punkt", "punkt_tab", "stopwords"):
-        nltk.download(_pkg, quiet=True)
+    if os.environ.get("NLTK_AUTO_DOWNLOAD", "false").lower() in ("true", "1"):
+        for _pkg in ("stopwords",):
+            nltk.download(_pkg, quiet=True)
     from nltk.corpus import stopwords as _nltk_stopwords
     from nltk.stem import PorterStemmer
 
@@ -32,7 +92,8 @@ try:
     _STEMMER = PorterStemmer()
     _NLTK_AVAILABLE = True
 except Exception:  # pragma: no cover
-    _STOP_WORDS = frozenset()
+    _STOP_WORDS = _FALLBACK_STOP_WORDS
+    _STEMMER = None
     _NLTK_AVAILABLE = False
 
 # ---------------------------------------------------------------------------
@@ -61,7 +122,7 @@ def vectorized_clean(series: pd.Series) -> pd.Series:
     5. Strip punctuation
     6. Collapse whitespace / strip leading-trailing spaces
     """
-    s = series.astype(str).str.lower()
+    s = series.fillna("").astype(str).str.lower()
     s = s.str.replace(_RE_URL, " urltoken ", regex=True)
     s = s.str.replace(_RE_EMAIL, " emailtoken ", regex=True)
     s = s.str.replace(_RE_NUMBER, " ", regex=True)
@@ -81,24 +142,25 @@ def remove_stopwords_series(series: pd.Series) -> pd.Series:
     return series.apply(_drop)
 
 
+def _stem_single_text(text: str) -> str:
+    """Top-level picklable stemming helper for multiprocessing Pool."""
+    if _NLTK_AVAILABLE and _STEMMER is not None:
+        return " ".join(_STEMMER.stem(t) for t in str(text).split())
+    return " ".join(_fallback_stem(t) for t in str(text).split())
+
+
 def stem_series(series: pd.Series, n_jobs: int = 1) -> pd.Series:
     """
     Stem every word in a Series.  Parallelised via ``multiprocessing`` when
-    ``n_jobs > 1``.  Disabled gracefully when NLTK is not installed.
+    ``n_jobs > 1``.  Falls back to lightweight stemming when NLTK is unavailable.
     """
-    if not _NLTK_AVAILABLE:
-        return series
-
-    def _stem_row(text: str) -> str:
-        return " ".join(_STEMMER.stem(t) for t in text.split())
-
     if n_jobs == 1:
-        return series.apply(_stem_row)
+        return series.apply(_stem_single_text)
 
     from multiprocessing import Pool
 
     with Pool(processes=n_jobs) as pool:
-        stemmed = pool.map(_stem_row, series.tolist())
+        stemmed = pool.map(_stem_single_text, series.tolist())
     return pd.Series(stemmed, index=series.index)
 
 
@@ -175,6 +237,6 @@ def remove_stopwords(tokens: list[str]) -> list[str]:
 
 
 def stem_tokens(tokens: list[str]) -> list[str]:
-    if not _NLTK_AVAILABLE:
-        return tokens
-    return [_STEMMER.stem(t) for t in tokens]
+    if _NLTK_AVAILABLE and _STEMMER is not None:
+        return [_STEMMER.stem(t) for t in tokens]
+    return [_fallback_stem(t) for t in tokens]

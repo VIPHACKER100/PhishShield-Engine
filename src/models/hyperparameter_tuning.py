@@ -70,8 +70,8 @@ PARAM_DISTRIBUTIONS: dict[str, dict] = {
     },
 }
 
-# Tree / gradient-boosting models need dense arrays
-_NEEDS_DENSE: set[str] = {"random_forest", "gradient_boosting"}
+# Gradient-boosting requires dense arrays; RandomForest handles sparse inputs natively
+_NEEDS_DENSE: set[str] = {"gradient_boosting"}
 
 
 def _to_dense_if_needed(X, model_name: str):
@@ -138,6 +138,7 @@ def tune_all(
     """
     Tune all registered models, save optimized versions and ``best_params.json``.
     """
+    os.makedirs(model_dir, exist_ok=True)
     all_params: dict = {}
     for name in PARAM_DISTRIBUTIONS:
         try:
@@ -150,8 +151,13 @@ def tune_all(
             "best_params": result["best_params"],
             "best_score": result["best_score"],
         }
+        best_est = rs.best_estimator_
+        if name == "svm" and not hasattr(best_est, "predict_proba"):
+            from sklearn.calibration import CalibratedClassifierCV
+
+            best_est = CalibratedClassifierCV(best_est, cv=3).fit(X_train, y_train)
         path = os.path.join(model_dir, f"optimized_{name}.pkl")
-        joblib.dump(result["best_model"], path)
+        joblib.dump(best_est, path)
         logger.info("Saved optimized %s → %s", name, path)
 
     params_path = os.path.join(model_dir, "best_params.json")

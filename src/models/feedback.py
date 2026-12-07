@@ -4,6 +4,7 @@ Feedback — Collect user corrections and manage feedback data for retraining.
 
 import csv
 import os
+import threading
 from datetime import datetime, timezone
 from src.utils.logger import logger
 from src.core.database import SessionLocal, Feedback as DBFeedback
@@ -11,6 +12,7 @@ from src.core.database import SessionLocal, Feedback as DBFeedback
 FEEDBACK_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "feedback")
 FEEDBACK_PATH = os.path.join(FEEDBACK_DIR, "feedback_data.csv")
 FIELDS = ["timestamp", "email_text", "predicted_label", "correct_label", "model_used"]
+_CSV_LOCK = threading.Lock()
 
 
 def _ensure_file():
@@ -58,9 +60,10 @@ def save_feedback(
         "user_id": user_id,
     }
     # Write to CSV (for web UI / direct access)
-    with open(FEEDBACK_PATH, "a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDS)
-        writer.writerow({k: v for k, v in entry.items() if k in FIELDS})
+    with _CSV_LOCK:
+        with open(FEEDBACK_PATH, "a", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=FIELDS)
+            writer.writerow({k: v for k, v in entry.items() if k in FIELDS})
 
     # Write to SQLAlchemy database
     session = SessionLocal()
@@ -102,8 +105,9 @@ def load_feedback():
 def feedback_count() -> int:
     """Return the number of feedback entries."""
     _ensure_file()
-    with open(FEEDBACK_PATH, encoding="utf-8") as f:
-        return sum(1 for _ in f) - 1  # minus header
+    with _CSV_LOCK:
+        with open(FEEDBACK_PATH, encoding="utf-8") as f:
+            return max(0, sum(1 for _ in f) - 1)  # minus header
 
 
 def merge_feedback_into_dataset(original_csv: str, output_csv: str) -> str:

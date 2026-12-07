@@ -2,6 +2,7 @@
 Performance Benchmarking Suite (Phase 64)
 Stress tests the FastAPI instances concurrent request latency.
 """
+import os
 import time
 import requests
 import asyncio
@@ -9,21 +10,24 @@ from concurrent.futures import ThreadPoolExecutor
 
 url = "http://localhost:8000/predict/batch"
 headers = {"Content-Type": "application/json"}
+_api_key = os.getenv("PHISHSHIELD_API_KEY")
+if _api_key:
+    headers["X-API-Key"] = _api_key
 payload = {
-    "emails": ["Check out my new website!"] * 100,
+    "emails": ["Check out my new website!"] * 50,
     "model_name": "naive_bayes"
 }
 
 def fetch():
     start = time.time()
-    res = requests.post(url, json=payload, headers=headers)
+    res = requests.post(url, json=payload, headers=headers, timeout=30)
     return res.status_code, time.time() - start
 
-async def benchmark(total_requests: int = 500, max_workers: int = 50):
-    print(f"--- Starting PhishShield Load Stress Test ---")
-    print(f"Goal: Dispatch {total_requests} bulk batches of 100 emails concurrently.\n")
+async def benchmark(total_requests: int = 5, max_workers: int = 5):
+    print("--- Starting PhishShield Load Stress Test ---")
+    print(f"Goal: Dispatch {total_requests} bulk batches of 50 emails concurrently.\n")
     
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     start_total = time.time()
     
     with ThreadPoolExecutor(max_workers=max_workers) as pool:

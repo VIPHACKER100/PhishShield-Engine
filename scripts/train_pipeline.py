@@ -32,6 +32,7 @@ from src.models.hyperparameter_tuning import tune_all
 from src.models.ensemble import train_ensemble
 from src.utils.data_versioning import register_version
 from src.models.registry import register_model
+from src.models.drift_monitor import DriftMonitor
 from src.utils.logger import logger
 
 
@@ -49,6 +50,8 @@ def run_pipeline(
     sample_size: int | None = None,
     stem: bool = False,
     tune_iters: int = 20,
+    cache_features: bool = False,
+    index_vectors: bool = False,
 ):
     """Execute the full training pipeline."""
     logger.info("=" * 60)
@@ -94,6 +97,32 @@ def run_pipeline(
     )
     X_test_vec = vec.transform(X_test)
 
+    if cache_features:
+        from src.features.store import save_features
+
+        save_features(
+            X_train_vec,
+            f"{vectorizer_method}_train_{version_tag}",
+            dataset_version=version_tag,
+            method=vectorizer_method,
+        )
+
+    if index_vectors:
+        try:
+            from src.models.vector_search import VectorSearchDB
+
+            vdb = VectorSearchDB()
+            vdb.initialize()
+            for idx, (text_val, label_val) in enumerate(zip(X_train[:200], y_train[:200])):
+                vdb.add_email(f"{version_tag}_{idx}", str(text_val), str(label_val))
+        except Exception as exc:
+            logger.warning("Skipping vector indexing: %s", exc)
+
+    # Persist drift baseline stats alongside model artifacts
+    drift_monitor = DriftMonitor()
+    drift_monitor.compute_training_stats(list(y_train), list(X_train))
+    drift_monitor.save_baseline(os.path.join(model_dir, "drift_baseline.json"))
+
     # ── Step 4: Train models ─────────────────────────────────────────────────
     logger.info("Training models...")
     models = train_all(X_train_vec, y_train, model_dir)
@@ -117,7 +146,21 @@ def run_pipeline(
     # ── Step 6 (optional): Hyperparameter tuning ────────────────────────────
     if tune:
         logger.info("Running hyperparameter tuning (%d iters)...", tune_iters)
-        tune_all(X_train_vec, y_train, model_dir, n_iter=tune_iters)
+        tuned_params = tune_all(X_train_vec, y_train, model_dir, n_iter=tune_iters)
+        if tuned_params:
+            import joblib
+            from src.models.evaluate import evaluate_model
+
+            for name in tuned_params:
+                opt_path = os.path.join(model_dir, f"optimized_{name}.pkl")
+                if os.path.exists(opt_path):
+                    opt_model = joblib.load(opt_path)
+                    opt_metrics = evaluate_model(opt_model, X_test_vec, y_test, f"optimized_{name}")
+                    report["results"].append(opt_metrics)
+            best = max(report["results"], key=lambda r: r["f1_score"])
+            report["best_model"] = best["model"]
+            with open(os.path.join(model_dir, "metrics.json"), "w") as f:
+                json.dump(report, f, indent=2)
 
     # ── Step 7 (optional): Ensemble ──────────────────────────────────────────
     if ensemble:
@@ -218,14 +261,23 @@ def main():
         "--fast", action="store_true",
         help="Quick mode: sample_size=50000, skip ensemble",
     )
+    parser.add_argument(
+        "--cache_features", action="store_true",
+        help="Persist vectorized feature matrix to feature store",
+    )
+    parser.add_argument(
+        "--index_vectors", action="store_true",
+        help="Seed ChromaDB vector search store with training samples",
+    )
     args = parser.parse_args()
 
     sample_size = args.sample_size
     do_ensemble = args.ensemble
     if args.fast:
-        sample_size = sample_size or 50_000
+        if sample_size is None:
+            sample_size = 50_000
         do_ensemble = False
-        logger.info("--fast mode: using sample_size=%d, ensemble disabled", sample_size)
+        logger.info("--fast mode: using sample_size=%s, ensemble disabled", sample_size)
 
     run_pipeline(
         dataset_path=args.dataset_path,
@@ -239,6 +291,8 @@ def main():
         sample_size=sample_size,
         stem=args.stem,
         tune_iters=args.tune_iters,
+        cache_features=args.cache_features,
+        index_vectors=args.index_vectors,
     )
 
 

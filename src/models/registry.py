@@ -40,6 +40,7 @@ def register_model(
     dataset_version: str = "unknown",
     parameters: dict | None = None,
     status: str = "active",
+    archive_previous: bool = True,
 ) -> dict:
     """
     Add a model to the registry.
@@ -62,6 +63,10 @@ def register_model(
         "active" or "archived".
     """
     entries = _load_registry()
+    if archive_previous and status == "active":
+        for existing in entries:
+            if existing["model_name"] == model_name and existing["status"] == "active":
+                existing["status"] = "archived"
     version = sum(1 for e in entries if e["model_name"] == model_name) + 1
     entry = {
         "model_name": model_name,

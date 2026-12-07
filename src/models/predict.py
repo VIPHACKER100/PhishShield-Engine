@@ -41,17 +41,38 @@ def _get_vector_db() -> VectorSearchDB:
     return _vector_db
 
 
-@functools.lru_cache(maxsize=1)
+@functools.lru_cache(maxsize=2)
+def _load_vectorizer_cached(path: str, mtime: float):
+    return joblib.load(path)
+
+
+@functools.lru_cache(maxsize=8)
+def _load_model_cached(path: str, mtime: float):
+    return joblib.load(path)
+
+
 def _load_vectorizer(path: str):
-    return joblib.load(path)
+    return _load_vectorizer_cached(path, os.path.getmtime(path))
 
 
-@functools.lru_cache(maxsize=5)
 def _load_model(path: str):
-    return joblib.load(path)
+    return _load_model_cached(path, os.path.getmtime(path))
+
+
+def clear_model_caches() -> None:
+    """Clear cached vectorizer and model artifacts."""
+    _load_vectorizer_cached.cache_clear()
+    _load_model_cached.cache_clear()
 
 
 _BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "models")
+
+
+_MODEL_ALIASES: dict[str, str] = {
+    "ensemble": "ensemble_model",
+    "ensemble_voting": "ensemble_model",
+    "ensemble_stacking": "ensemble_model",
+}
 
 
 def _allowed_model_names() -> set[str]:
@@ -71,6 +92,8 @@ def _sanitize_model_name(model_name: str | None) -> str:
     """
     candidate = _default_model_name() if model_name is None else model_name
     allowed = _allowed_model_names()
+    if candidate not in allowed:
+        candidate = _MODEL_ALIASES.get(candidate, candidate)
     if candidate not in allowed:
         raise ValueError(
             f"Unsupported model '{candidate}'. Allowed models: {sorted(allowed)}"
@@ -113,13 +136,12 @@ def predict_email(
     """
     from src.security.risk_scoring import calculate_security_risk
 
-    model_name = _sanitize_model_name(model_name)
-
     vectorizer_path = os.path.join(_BASE, "vectorizer.pkl")
-    model_path = _safe_model_path(model_name)
-
     if not os.path.exists(vectorizer_path):
         raise FileNotFoundError("Vectorizer not found. Run training first.")
+
+    model_name = _sanitize_model_name(model_name)
+    model_path = _safe_model_path(model_name)
     if not os.path.exists(model_path):
         raise FileNotFoundError(f"Model '{model_name}' not found at {model_path}")
 
@@ -194,12 +216,21 @@ def predict_email(
                 spam_matches,
             )
 
-    # Security rule override (highest priority)
-    if security_analysis["risk_score"] > 80:
+    # Security rule override (highest priority via unified rules_engine)
+    from src.security.rules_engine import run_security_rules
+
+    rule_eval = run_security_rules(
+        security_analysis["security_flags"], security_analysis["risk_score"]
+    )
+    if rule_eval["rule_spam_flag"]:
         final_prediction = "spam"
+        for reason in rule_eval["reason"]:
+            if reason not in security_analysis["threat_reasons"]:
+                security_analysis["threat_reasons"].append(reason)
         logger.info(
-            "Security Rule Override: Flagging as SPAM due to high risk score (%d)",
+            "Security Rule Override: Flagging as SPAM (score=%d, reasons=%s)",
             security_analysis["risk_score"],
+            rule_eval["reason"],
         )
 
     # 6. Explainability (SHAP with model + vectorizer passed in)
@@ -213,7 +244,9 @@ def predict_email(
         "email_text": text,
         "prediction": final_prediction,
         "ml_prediction": ml_prediction,
-        "ml_confidence": round(float(ml_confidence), 3) if ml_confidence else None,
+        "ml_confidence": (
+            round(float(ml_confidence), 3) if ml_confidence is not None else None
+        ),
         "dl_prediction": dl_result.get("prediction"),
         "dl_confidence": dl_result.get("confidence"),
         "dl_model": dl_result.get("model_used"),

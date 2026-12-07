@@ -35,14 +35,31 @@ from src.utils.logger import logger
 
 
 class DenseTransformer(BaseEstimator, TransformerMixin):
-    """Simple transformer that converts sparse matrices to dense arrays."""
+    """Convert sparse matrix to dense array safely, reducing dims via SVD when > 5k features."""
+
+    def __init__(self, max_dense_features: int = 5000, svd_components: int = 256):
+        self.max_dense_features = max_dense_features
+        self.svd_components = svd_components
+        self._svd = None
 
     def fit(self, X, y=None):
+        import scipy.sparse as sp
+
+        if sp.issparse(X) and X.shape[1] > self.max_dense_features:
+            from sklearn.decomposition import TruncatedSVD
+
+            n_comp = min(self.svd_components, X.shape[1] - 1, max(1, X.shape[0] - 1))
+            self._svd = TruncatedSVD(n_components=n_comp, random_state=42)
+            self._svd.fit(X)
+        else:
+            self._svd = None
         return self
 
     def transform(self, X):
         import scipy.sparse as sp
 
+        if self._svd is not None:
+            return self._svd.transform(X)
         if sp.issparse(X):
             return X.toarray()
         return X
@@ -153,13 +170,14 @@ if _LGBM_AVAILABLE:
 
 
 def split_data(X, y, test_size: float = 0.2, random_state: int = 42):
-    """Stratified 80/20 train-test split (falls back to non-stratified if only 1 class)."""
-    n_classes = len(set(y))
-    if n_classes < 2:
+    """Stratified 80/20 train-test split (falls back gracefully when a class has < 2 samples)."""
+    from collections import Counter
+
+    counts = Counter(y)
+    if len(counts) < 2 or min(counts.values()) < 2:
         logger.warning(
-            "Only 1 unique class found in labels ('%s'). "
-            "Stratification skipped — consider using a labelled dataset for training.",
-            next(iter(set(y))),
+            "Insufficient per-class samples for stratification (%s). Falling back to unstratified split.",
+            dict(counts),
         )
         return train_test_split(X, y, test_size=test_size, random_state=random_state)
     return train_test_split(
@@ -188,6 +206,8 @@ def train_model(X_train, y_train, model_name: str, params: dict | None = None):
         )
 
     model = MODEL_FACTORIES[model_name]()
+    if params:
+        model.set_params(**params)
     model.fit(X_train, y_train)
     logger.info("Trained %s", model_name)
     return model

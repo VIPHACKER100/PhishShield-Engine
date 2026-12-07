@@ -4,7 +4,11 @@ Uses HuggingFace Transformers for semantic phishing and spam detection.
 """
 
 import logging
-from transformers import pipeline
+
+try:
+    from transformers import pipeline
+except ImportError:
+    pipeline = None
 
 
 class DeepLearningModel:
@@ -15,6 +19,10 @@ class DeepLearningModel:
 
     def load(self):
         """Load the transformer model into memory."""
+        if pipeline is None:
+            raise ImportError(
+                "transformers is required for DeepLearningModel; install it or run in ML-only mode."
+            )
         logging.info("Loading Deep Learning transformer: %s", self.model_name)
         try:
             self.classifier = pipeline(

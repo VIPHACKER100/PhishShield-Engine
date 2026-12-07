@@ -4,6 +4,7 @@ Drift Monitor — Detect distribution shifts between training and live data.
 
 import json
 import os
+import threading
 import numpy as np
 from collections import Counter
 from src.utils.logger import logger
@@ -11,6 +12,10 @@ from src.utils.logger import logger
 DRIFT_LOG = os.path.join(
     os.path.dirname(__file__), "..", "..", "logs", "drift_log.json"
 )
+BASELINE_PATH = os.path.join(
+    os.path.dirname(__file__), "..", "..", "models", "drift_baseline.json"
+)
+_LOG_LOCK = threading.Lock()
 
 
 class DriftMonitor:
@@ -41,10 +46,13 @@ class DriftMonitor:
     def compute_training_stats(self, labels: list[str], texts: list[str]) -> dict:
         """Compute and store baseline statistics from training data."""
         spam_count = sum(1 for l in labels if l == "spam")
+        word_counts = Counter(" ".join(str(t) for t in texts).split())
         self.training_stats = {
             "spam_ratio": spam_count / len(labels) if labels else 0,
-            "avg_text_length": np.mean([len(t) for t in texts]) if texts else 0,
-            "vocab": list(set(" ".join(texts).split()))[:5000],  # top 5k unique words
+            "avg_text_length": (
+                float(np.mean([len(str(t)) for t in texts])) if texts else 0.0
+            ),
+            "vocab": [w for w, _ in word_counts.most_common(5000)],
             "total_samples": len(labels),
         }
         logger.info(
@@ -54,6 +62,27 @@ class DriftMonitor:
             len(self.training_stats["vocab"]),
         )
         return self.training_stats
+
+    def save_baseline(self, path: str = BASELINE_PATH) -> None:
+        """Persist computed baseline training stats to disk."""
+        out_dir = os.path.dirname(path)
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.training_stats, f, indent=2)
+
+    @classmethod
+    def from_baseline(cls, path: str = BASELINE_PATH) -> "DriftMonitor":
+        """Load persisted baseline training stats if available."""
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    stats = json.load(f)
+                if isinstance(stats, dict):
+                    return cls(training_stats=stats)
+            except Exception as exc:
+                logger.warning("Failed to load drift baseline '%s': %s", path, exc)
+        return cls()
 
     def check(self, predictions: list[str], texts: list[str]) -> dict:
         """
@@ -87,8 +116,12 @@ class DriftMonitor:
                 }
             )
 
+        from src.preprocessing.text_cleaner import preprocess_text
+
+        norm_texts = [preprocess_text(str(t)) for t in texts]
+
         # 2. Input length drift
-        live_avg_len = np.mean([len(t) for t in texts]) if texts else 0
+        live_avg_len = np.mean([len(t) for t in norm_texts]) if norm_texts else 0
         train_avg_len = self.training_stats.get("avg_text_length", 1)
         len_shift = (
             abs(live_avg_len - train_avg_len) / train_avg_len if train_avg_len else 0
@@ -104,7 +137,7 @@ class DriftMonitor:
 
         # 3. Vocabulary drift
         train_vocab = set(self.training_stats.get("vocab", []))
-        live_words = set(" ".join(texts).split())
+        live_words = set(" ".join(norm_texts).split())
         if train_vocab and live_words:
             new_words = live_words - train_vocab
             drift_ratio = len(new_words) / len(live_words) if live_words else 0
@@ -140,14 +173,24 @@ class DriftMonitor:
         return result
 
     def _log_check(self, result: dict):
-        os.makedirs(os.path.dirname(DRIFT_LOG), exist_ok=True)
+        log_dir = os.path.dirname(DRIFT_LOG)
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
         from datetime import datetime, timezone
 
-        logs = []
-        if os.path.exists(DRIFT_LOG):
-            with open(DRIFT_LOG) as f:
-                logs = json.load(f)
         result["timestamp"] = datetime.now(timezone.utc).isoformat()
-        logs.append(result)
-        with open(DRIFT_LOG, "w") as f:
-            json.dump(logs, f, indent=2)
+        with _LOG_LOCK:
+            logs = []
+            if os.path.exists(DRIFT_LOG):
+                try:
+                    with open(DRIFT_LOG, encoding="utf-8") as f:
+                        loaded = json.load(f)
+                        if isinstance(loaded, list):
+                            logs = loaded
+                except Exception as exc:
+                    logger.warning("Failed to parse drift log '%s': %s", DRIFT_LOG, exc)
+            logs.append(result)
+            if len(logs) > 1000:
+                logs = logs[-1000:]
+            with open(DRIFT_LOG, "w", encoding="utf-8") as f:
+                json.dump(logs, f, indent=2)
