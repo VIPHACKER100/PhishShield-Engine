@@ -5,10 +5,10 @@ URL Extractor — Detect URLs, domains, and suspicious link patterns in email te
 import re
 from typing import List
 
-# Improved URL detection regex (limited to protocol/www URLs to avoid ReDoS risk)
-URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s<>'\"()]+")
+# Improved URL detection regex (case-insensitive, limited to protocol/www URLs to avoid ReDoS risk)
+URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s<>'\"()]+", re.IGNORECASE)
 
-_MAX_REGEX_INPUT_LENGTH = 8192
+_MAX_REGEX_INPUT_LENGTH = 50_000
 _DOMAIN_TLDS = {
     "com",
     "net",
@@ -26,6 +26,12 @@ _DOMAIN_TLDS = {
     "ml",
     "ga",
     "cf",
+    "bid",
+    "men",
+    "uk",
+    "de",
+    "ru",
+    "co",
 }
 
 
@@ -36,9 +42,12 @@ def _extract_domain_like_tokens(text: str) -> List[str]:
         lower = clean.lower()
         if not lower or lower.startswith(("http://", "https://", "www.")):
             continue
-        if "." not in lower:
+        host_part = (
+            lower.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0]
+        )
+        if "." not in host_part:
             continue
-        parts = lower.split(".")
+        parts = host_part.split(".")
         if len(parts) < 2 or any(not part for part in parts):
             continue
         if any(
@@ -55,16 +64,27 @@ def extract_urls(text: str) -> List[str]:
     if not text:
         return []
     bounded_text = text[:_MAX_REGEX_INPUT_LENGTH]
-    matches = URL_PATTERN.findall(bounded_text)
+    matches = [
+        m.rstrip(".,;:!?)]}\"'")
+        for m in URL_PATTERN.findall(bounded_text)
+        if m.rstrip(".,;:!?)]}\"'")
+    ]
     matches.extend(_extract_domain_like_tokens(bounded_text))
     return list(dict.fromkeys(matches))
 
 
 def get_domain(url: str) -> str:
     """Extract domain part from a URL string."""
-    domain = url.lower()
-    if domain.startswith(("http://", "https://")):
-        domain = domain.split("//")[1]
+    domain = url.strip().lower()
+    if "://" in domain:
+        domain = domain.split("://", 1)[1]
+    domain = domain.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if "@" in domain:
+        domain = domain.rsplit("@", 1)[-1]
+    if domain.startswith("["):
+        return domain.split("]", 1)[0] + "]"
+    if ":" in domain:
+        domain = domain.split(":", 1)[0]
     if domain.startswith("www."):
         domain = domain[4:]
-    return domain.split("/")[0].split("?")[0]
+    return domain

@@ -26,6 +26,7 @@ def setup_logger(
         return logger_inst
 
     logger_inst.setLevel(level)
+    logger_inst.propagate = False
 
     formatter = logging.Formatter(
         "[%(asctime)s] [%(levelname)s] [%(request_id)s] %(name)s — %(message)s",
@@ -41,9 +42,14 @@ def setup_logger(
     file_handler.setFormatter(formatter)
 
     # Console handler — use UTF-8 to avoid Windows cp1252 encoding errors
-    stream = io.TextIOWrapper(
-        sys.stdout.buffer, encoding="utf-8", errors="replace", line_buffering=True
-    )
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(
+                encoding="utf-8", errors="replace", line_buffering=True
+            )
+        except Exception:
+            pass
+    stream = sys.stdout
     console_handler = logging.StreamHandler(stream)
     console_handler.setLevel(level)
     console_handler.setFormatter(formatter)
@@ -65,6 +71,7 @@ def setup_security_logger(
         return sec_logger
 
     sec_logger.setLevel(level)
+    sec_logger.propagate = False
 
     formatter = logging.Formatter(
         "[%(asctime)s] [%(levelname)s] [SECURITY] %(message)s",
@@ -79,10 +86,7 @@ def setup_security_logger(
     file_handler.setFormatter(formatter)
 
     # Console handler
-    stream = io.TextIOWrapper(
-        sys.stdout.buffer, encoding="utf-8", errors="replace", line_buffering=True
-    )
-    console_handler = logging.StreamHandler(stream)
+    console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(level)
     console_handler.setFormatter(formatter)
 
@@ -97,12 +101,20 @@ def generate_request_id() -> str:
     return str(uuid.uuid4())[:8]
 
 
+def _sanitize_log_field(val: str) -> str:
+    return str(val).replace("\r", " ").replace("\n", " ")
+
+
 def log_security_event(
     event_type: str, client_ip: str, username: str = "anonymous", detail: str = ""
 ):
     """Convenience helper to record structured security audit events."""
     security_logger.info(
-        "EVENT=%s IP=%s USER=%s DETAIL=%s", event_type, client_ip, username, detail
+        "EVENT=%s IP=%s USER=%s DETAIL=%s",
+        _sanitize_log_field(event_type),
+        _sanitize_log_field(client_ip),
+        _sanitize_log_field(username),
+        _sanitize_log_field(detail),
     )
 
 

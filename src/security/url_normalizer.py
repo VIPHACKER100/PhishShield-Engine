@@ -17,26 +17,34 @@ def normalize_url(url: str) -> dict:
         # Decode URL-encoded characters (e.g., %20 -> space)
         url = unquote(url).strip()
 
-        # Add scheme if missing for parsing
-        if not url.startswith(("http://", "https://")):
+        # Add scheme if missing for parsing (case-insensitive)
+        if not url.lower().startswith(("http://", "https://")):
             url = "http://" + url
 
         parsed = urlparse(url)
 
-        # Basic normalization
+        # Basic normalization — strip userinfo (user:pass@) if present
         host = parsed.netloc.lower()
+        if "@" in host:
+            host = host.rsplit("@", 1)[-1]
         if host.startswith("www."):
             host = host[4:]
 
-        # Remove default ports
-        if ":" in host:
-            host, port = host.split(":", 1)
+        # Remove default ports (handle IPv6 bracketed hosts safely)
+        if not host.startswith("[") and ":" in host:
+            host_part, port = host.rsplit(":", 1)
             if (parsed.scheme == "http" and port == "80") or (
                 parsed.scheme == "https" and port == "443"
             ):
-                pass  # keep host as is
+                host = host_part
             else:
-                host = f"{host}:{port}"
+                host = f"{host_part}:{port}"
+        elif host.startswith("[") and "]:" in host:
+            host_part, port = host.rsplit(":", 1)
+            if (parsed.scheme == "http" and port == "80") or (
+                parsed.scheme == "https" and port == "443"
+            ):
+                host = host_part
 
         path = parsed.path.rstrip("/")
 

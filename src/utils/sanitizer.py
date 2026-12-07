@@ -11,13 +11,26 @@ from typing import Optional
 # Regex Patterns
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9_-]{3,50}$")
 _DOMAIN_RE = re.compile(
-    r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$"
+    r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+(?:[a-zA-Z]{2,63}|xn--[a-zA-Z0-9-]{1,59})$"
 )
 _TOKEN_RE = re.compile(r"^[a-zA-Z0-9._-]{1,128}$")
 _ALLOWED_MODELS = {
     "naive_bayes",
+    "logistic_regression",
     "svm",
+    "random_forest",
+    "gradient_boosting",
+    "lgbm",
+    "decision_tree",
     "ensemble",
+    "ensemble_model",
+    "ensemble_voting",
+    "ensemble_stacking",
+    "optimized_naive_bayes",
+    "optimized_logistic_regression",
+    "optimized_svm",
+    "optimized_random_forest",
+    "optimized_gradient_boosting",
     "transformers",
     "deep_learning",
     "unknown",
@@ -39,10 +52,10 @@ def sanitize_text(text: str, max_length: int = 50_000) -> str:
         return ""
     # Strip null bytes and harmful control chars
     clean = _CONTROL_CHAR_RE.sub("", text)
+    # Truncate before escaping so HTML entities are never split mid-token
+    clean = clean[:max_length].strip()
     # HTML escape tags to neutralize XSS
-    clean = html.escape(clean)
-    # Truncate
-    return clean[:max_length].strip()
+    return html.escape(clean)
 
 
 def validate_username(username: str) -> str:
@@ -69,8 +82,8 @@ def validate_domain(domain: str) -> str:
     """
     if not domain or not isinstance(domain, str):
         raise ValueError("Domain is required.")
-    clean = domain.strip().lower()
-    if not _DOMAIN_RE.match(clean):
+    clean = domain.strip().rstrip(".").lower()
+    if len(clean) > 253 or not _DOMAIN_RE.match(clean):
         raise ValueError(
             "Invalid domain name format. Must be a valid FQDN (e.g. malicious-site.com)."
         )

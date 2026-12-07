@@ -12,6 +12,8 @@ from src.security.url_extractor import extract_urls
 from src.security.domain_intelligence import analyze_domain_intelligence
 from src.security.header_analyzer import analyze_headers, parse_headers
 from src.security.obfuscation_detector import detect_obfuscation
+from src.security.rules_engine import run_security_rules as evaluate_security_rules
+from src.security.threat_intel import check_text_patterns
 from src.utils.logger import logger
 
 from src.utils.config_loader import settings
@@ -30,6 +32,7 @@ def calculate_security_risk(text: str, raw_headers: str = "") -> dict:
     behavior_feats = analyze_text_behavior(text)
     domain_feats = analyze_domain_intelligence(urls)
     obfuscation_feats = detect_obfuscation(text)
+    pattern_feats = check_text_patterns(text)
 
     # Load weights from config
     w = settings.get("security.weights", {})
@@ -43,10 +46,13 @@ def calculate_security_risk(text: str, raw_headers: str = "") -> dict:
     score = 0
     reasons = []
 
-    # 1. Critical Threats (Known Data)
+    # 1. Critical Threats (Known Data vs heuristic domain anomalies)
     d_threats = domain_feats.get("threat_flags", [])
-    if d_threats and isinstance(d_threats, list):
+    if domain_feats.get("known_malicious_count", 0) > 0:
         score += w.get("domain_blacklist", 60)
+        reasons.extend(d_threats)
+    elif d_threats and isinstance(d_threats, list):
+        score += min(domain_feats.get("max_risk_score", 10), 25)
         reasons.extend(d_threats)
 
     if header_feats.get("is_spoofed") and isinstance(header_feats.get("threats"), list):
@@ -55,7 +61,7 @@ def calculate_security_risk(text: str, raw_headers: str = "") -> dict:
 
     # 2. Heuristic Threats
     if obfuscation_feats["is_obfuscated"]:
-        score += 35
+        score += w.get("obfuscation", 35)
         reasons.extend(obfuscation_feats["threats"])
 
     if homograph_feats["homograph_detected"]:
@@ -100,6 +106,11 @@ def calculate_security_risk(text: str, raw_headers: str = "") -> dict:
         score += w.get("multiple_urls", 10)
         reasons.append("Multiple URLs detected (> 3)")
 
+    if pattern_feats.get("matched"):
+        score += w.get("threat_pattern", 30)
+        for m in pattern_feats["matches"]:
+            reasons.append(f"Matched known threat pattern ({m['type']})")
+
     # Cap score at 100
     risk_score = min(score, 100)
 
@@ -127,7 +138,8 @@ def calculate_security_risk(text: str, raw_headers: str = "") -> dict:
             "brand_spoof": brand_feats["brand_impersonation_detected"],
             "ip_url": url_feats["has_ip_url"],
             "cyrillic_url": url_feats.get("has_cyrillic", False),
-            "behavioral_threat": behavior_feats["behavior_score"] > 50,
+            "behavioral_threat": behavior_feats["behavior_score"]
+            > w.get("behavioral_threshold", 40),
             "domain_risk": domain_feats["known_malicious_count"] > 0,
             "header_spoof": header_feats["is_spoofed"],
             "obfuscation": obfuscation_feats["is_obfuscated"],
@@ -146,10 +158,13 @@ def calculate_security_risk(text: str, raw_headers: str = "") -> dict:
 
 
 def run_security_rules(text: str, raw_headers: str = "") -> dict:
-    """Fastheuristic filter for rule-based overrides."""
+    """Fast heuristic filter delegating override evaluation to rules_engine."""
     analysis = calculate_security_risk(text, raw_headers)
-
-    # Decision: Auto-flag as spam if risk is very high
-    is_rule_spam = analysis["risk_score"] >= 75
-
-    return {"is_rule_spam": is_rule_spam, "risk_analysis": analysis}
+    rule_res = evaluate_security_rules(
+        analysis["security_flags"], analysis["risk_score"]
+    )
+    return {
+        "is_rule_spam": rule_res["rule_spam_flag"],
+        "rule_reasons": rule_res["reason"],
+        "risk_analysis": analysis,
+    }

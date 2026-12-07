@@ -22,15 +22,19 @@ class Config:
         return cls._instance
 
     def _load(self):
+        defaults = {
+            "security": {"thresholds": {"high_risk": 75, "suspicious": 30}},
+            "api": {"port": 8000},
+        }
         if os.path.exists(CONFIG_PATH):
-            with open(CONFIG_PATH, "r") as f:
-                self._values = yaml.safe_load(f)
+            try:
+                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                    loaded = yaml.safe_load(f)
+                self._values = loaded if isinstance(loaded, dict) else defaults
+            except yaml.YAMLError:
+                self._values = defaults
         else:
-            # Fallback defaults if file missing
-            self._values = {
-                "security": {"thresholds": {"high_risk": 75, "suspicious": 30}},
-                "api": {"port": 8000},
-            }
+            self._values = defaults
 
     def get(self, key_path: str, default: Any = None) -> Any:
         try:

@@ -77,16 +77,23 @@ def generate_sample_dataset(path: str, n: int = 1000) -> pd.DataFrame:
     Saves to *path* and returns the DataFrame.
     """
     rows = []
-    for _ in range(n // 2):
+    pairs = n // 2
+    for _ in range(pairs):
         rows.append(
             {"text": _fill_template(random.choice(SPAM_TEMPLATES)), "label": "spam"}
         )
         rows.append(
             {"text": _fill_template(random.choice(HAM_TEMPLATES)), "label": "ham"}
         )
+    if n % 2 == 1:
+        rows.append(
+            {"text": _fill_template(random.choice(HAM_TEMPLATES)), "label": "ham"}
+        )
     random.shuffle(rows)
     df = pd.DataFrame(rows)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    out_dir = os.path.dirname(path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     df.to_csv(path, index=False)
     logger.info("Generated synthetic dataset with %d rows → %s", len(df), path)
     return df
@@ -114,44 +121,58 @@ def load_dataset(path: str) -> pd.DataFrame:
         raise FileNotFoundError(f"Dataset not found: {path}")
 
     df = pd.read_csv(path)
-    cols = set(df.columns.str.strip().str.lower())
-    # Normalise column names to lowercase for alias matching
     df.columns = df.columns.str.strip()
+    col_map = {c.lower(): c for c in df.columns}
 
     # ── text column ──────────────────────────────────────────────────────────
     if "text" not in df.columns:
-        matched = next((a for a in _TEXT_ALIASES if a in df.columns or a in cols), None)
-        if matched is None:
-            # last resort: pick the first string-typed column
-            str_cols = [c for c in df.columns if df[c].dtype == object]
-            if not str_cols:
-                raise ValueError(
-                    f"Cannot find a suitable text column in {path}. "
-                    f"Columns present: {list(df.columns)}"
-                )
-            matched = str_cols[0]
-            logger.warning(
-                "No recognised text column found — using '%s' as 'text'.", matched
-            )
+        if "text" in col_map:
+            df = df.rename(columns={col_map["text"]: "text"})
         else:
-            logger.info("Remapping column '%s' → 'text'.", matched)
-        df = df.rename(columns={matched: "text"})
+            matched_alias = next((a for a in _TEXT_ALIASES if a in col_map), None)
+            if matched_alias is None:
+                # last resort: pick the first string/object-typed column that isn't a label column
+                str_cols = [
+                    c
+                    for c in df.columns
+                    if c.lower() not in ({"label"} | set(_LABEL_ALIASES))
+                    and (
+                        pd.api.types.is_string_dtype(df[c])
+                        or pd.api.types.is_object_dtype(df[c])
+                    )
+                ]
+                if not str_cols:
+                    raise ValueError(
+                        f"Cannot find a suitable text column in {path}. "
+                        f"Columns present: {list(df.columns)}"
+                    )
+                matched = str_cols[0]
+                logger.warning(
+                    "No recognised text column found — using '%s' as 'text'.", matched
+                )
+            else:
+                matched = col_map[matched_alias]
+                logger.info("Remapping column '%s' → 'text'.", matched)
+            df = df.rename(columns={matched: "text"})
+            col_map = {c.lower(): c for c in df.columns}
 
     # ── label column ─────────────────────────────────────────────────────────
     if "label" not in df.columns:
-        matched = next(
-            (a for a in _LABEL_ALIASES if a in df.columns or a in cols), None
-        )
-        if matched is None:
-            logger.warning(
-                "No label column found in %s — defaulting all rows to 'ham'. "
-                "The model will be trained / evaluated without ground-truth labels.",
-                path,
-            )
-            df["label"] = "ham"
+        if "label" in col_map:
+            df = df.rename(columns={col_map["label"]: "label"})
         else:
-            logger.info("Remapping column '%s' → 'label'.", matched)
-            df = df.rename(columns={matched: "label"})
+            matched_alias = next((a for a in _LABEL_ALIASES if a in col_map), None)
+            if matched_alias is None:
+                logger.warning(
+                    "No label column found in %s — defaulting all rows to 'ham'. "
+                    "The model will be trained / evaluated without ground-truth labels.",
+                    path,
+                )
+                df["label"] = "ham"
+            else:
+                matched = col_map[matched_alias]
+                logger.info("Remapping column '%s' → 'label'.", matched)
+                df = df.rename(columns={matched: "label"})
 
     logger.info("Loaded dataset with %d rows from %s", len(df), path)
     return df
@@ -163,7 +184,15 @@ def clean_dataset(df: pd.DataFrame) -> pd.DataFrame:
     """
     before = len(df)
     df = df.dropna(subset=["text"]).copy()
-    df["label"] = df["label"].str.strip().str.lower()
+    df["label"] = (
+        df["label"]
+        .astype(str)
+        .str.strip()
+        .str.lower()
+        .replace(
+            {"1": "spam", "1.0": "spam", "0": "ham", "0.0": "ham", "phishing": "spam"}
+        )
+    )
     df = df[df["label"].isin(["spam", "ham"])]
     logger.info("Cleaned dataset: %d → %d rows", before, len(df))
     return df

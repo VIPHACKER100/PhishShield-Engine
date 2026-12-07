@@ -35,16 +35,16 @@ def detect_homograph(text: str) -> dict:
     spoofed_parts = []
 
     for domain in domains:
-        # Check for mixed scripts in the domain
+        host = domain.split(":")[0]
+        # Check for mixed alphabetic scripts in the domain (ignore ASCII digits/punctuation)
         scripts = set()
-        for char in domain:
-            if char in (".", "-"):
+        for char in host:
+            if not char.isalpha():
                 continue
             try:
-                # Get the script name (e.g., LATIN, GREEK, CYRILLIC)
                 script = unicodedata.name(char).split()[0]
                 scripts.add(script)
-            except:
+            except Exception:
                 continue
 
         if len(scripts) > 1:
@@ -52,15 +52,28 @@ def detect_homograph(text: str) -> dict:
             homograph_detected = True
             spoofed_parts.append(domain)
 
-        # Punycode check (IDNA)
-        try:
-            punycode = domain.encode("idna").decode("ascii")
-            if punycode.startswith("xn--"):
-                homograph_detected = True
-                spoofed_parts.append(f"{domain} (punycode: {punycode})")
-        except:
-            pass
+        # Confusable character check
+        confusable_chars = {c for chars in CONFUSABLES.values() for c in chars}
+        has_confusable = any(c in confusable_chars for c in host)
+        if has_confusable:
+            homograph_detected = True
+            spoofed_parts.append(domain)
 
+        # Punycode check: flag explicit xn-- labels in the input or IDNs containing confusables/mixed scripts
+        raw_labels = host.split(".")
+        if any(lbl.startswith("xn--") for lbl in raw_labels):
+            homograph_detected = True
+            spoofed_parts.append(f"{domain} (punycode)")
+        elif has_confusable or len(scripts) > 1:
+            try:
+                punycode = host.encode("idna").decode("ascii")
+                if any(lbl.startswith("xn--") for lbl in punycode.split(".")):
+                    homograph_detected = True
+                    spoofed_parts.append(f"{domain} (punycode: {punycode})")
+            except Exception:
+                pass
+
+    spoofed_parts = list(dict.fromkeys(spoofed_parts))
     return {
         "homograph_detected": homograph_detected,
         "mixed_script_domain": mixed_script_domains,

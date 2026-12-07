@@ -14,6 +14,7 @@ security:
     domain_blacklist: 60
     header_spoof: 40
     cyrillic_url: 50
+    obfuscation: 35
   thresholds:
     high_risk: 75
     suspicious: 30
@@ -21,8 +22,9 @@ security:
 # Model Paths & Settings
 models:
   default: "naive_bayes"
-  base_path: "data"
-  registry: "models/registry.json"
+  base_path: "models"
+  registry: "models/registry/registry.json"
+  retrain_threshold: 100
 
 # API Settings
 api:

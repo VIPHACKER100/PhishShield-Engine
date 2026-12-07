@@ -15,14 +15,13 @@ def detect_obfuscation(text: str) -> dict:
     matches = re.findall(INVISIBLE_CHARS_PATTERN, text)
     count = len(matches)
 
-    # Check for excessive character repetition (another evasion trick)
-    repetition = False
-    if re.search(r"(.)\1{10,}", text):
-        repetition = True
+    # Check for excessive non-divider character repetition (evasion trick)
+    repetition = bool(re.search(r"([^\s\-=_*#])\1{10,}", text))
 
-    # Check for excessive punctuation / symbol ratio
-    symbols = len(re.findall(r"[^\w\s]", text))
-    symbol_ratio = symbols / len(text) if len(text) > 0 else 0
+    # Strip long ASCII divider runs before computing symbol ratio
+    cleaned_for_ratio = re.sub(r"[-=_*#]{3,}", "", text)
+    symbols = len(re.findall(r"[^\w\s]", cleaned_for_ratio))
+    symbol_ratio = symbols / len(cleaned_for_ratio) if len(cleaned_for_ratio) > 0 else 0
 
     is_obfuscated = count > 0 or repetition or symbol_ratio > 0.4
 
